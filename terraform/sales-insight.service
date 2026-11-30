@@ -1,0 +1,19 @@
+[Unit]
+Description=Sales Insight backend and Caddy (wake-on-demand)
+After=docker.service network-online.target
+Requires=docker.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/AI-Sales-Insight
+ExecStart=/home/ubuntu/AI-Sales-Insight/scripts/start-on-boot.sh
+RemainAfterExit=yes
+# Do not restart on failure: a missing repo/.env on first boot is
+# expected (deploy.sh starts the stack the first time), and retrying
+# would only spam the log.
+Restart=no
+
+[Install]
+WantedBy=multi-user.target

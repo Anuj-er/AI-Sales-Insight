@@ -119,6 +119,9 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<UploadResponsePayload | null>(null);
   const [backendStatus, setBackendStatus] = useState<"checking" | "ready" | "waking">("checking");
+  // Seconds spent waiting for a wake-on-demand boot (EC2 takes ~30-60s).
+  const [wakeSeconds, setWakeSeconds] = useState(0);
+  const wakeAttemptedRef = useRef(false);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const emailHelpId = useId();
@@ -153,24 +156,53 @@ export default function Home() {
     }
   }, []);
 
+  // Wake-on-demand: ask the server-side /api/wake route to start the
+  // EC2 instance. Called at most once per page load; the Lambda itself
+  // also refuses to re-start an instance that is already pending/running.
+  // Returns true when a wake was issued or the backend was already up.
+  const wakeBackend = useCallback(async () => {
+    if (wakeAttemptedRef.current) return false;
+    wakeAttemptedRef.current = true;
+    try {
+      const res = await fetch("/api/wake", { method: "POST", cache: "no-store" });
+      if (res.status === 503) {
+        // Wake-on-demand is not configured on this deployment.
+        // Fall back to retrying /health on its own.
+        return false;
+      }
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
-    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const startedAt = Date.now();
 
-    const runCheck = async () => {
+    const poll = async () => {
+      if (cancelled) return;
       const ok = await checkHealth();
-      if (!ok && !cancelled) {
-        retryTimer = setTimeout(runCheck, 30000);
+      if (ok || cancelled) return;
+      // First failure: try to wake the server, then poll fast (5s)
+      // for up to 120s while EC2 boots. After that, back off to 30s.
+      if (!wakeAttemptedRef.current) {
+        await wakeBackend();
       }
+      const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
+      setWakeSeconds(elapsedSeconds);
+      const delay = elapsedSeconds < 120 ? 5000 : 30000;
+      timer = setTimeout(poll, delay);
     };
 
-    runCheck();
+    poll();
 
     return () => {
       cancelled = true;
-      if (retryTimer) clearTimeout(retryTimer);
+      if (timer) clearTimeout(timer);
     };
-  }, [checkHealth]);
+  }, [checkHealth, wakeBackend]);
 
   const onDrop = (acceptedFiles: File[]) => {
     if (acceptedFiles.length > 0) {
@@ -193,6 +225,14 @@ export default function Home() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (backendStatus !== "ready") {
+      setStatus("error");
+      setMessage(
+        "The backend is still waking up — please wait until it is ready, then submit again. " +
+          "It usually takes about 60 seconds from the first visit."
+      );
+      return;
+    }
     if (!file) {
       setStatus("error");
       setMessage("Please select a .csv or .xlsx sales file before submitting.");
@@ -316,7 +356,7 @@ export default function Home() {
         </p>
       </header>
 
-      {/* Non-blocking backend wake-up notice */}
+      {/* Wake-on-demand notice */}
       {backendStatus === "waking" && (
         <div
           role="status"
@@ -325,9 +365,22 @@ export default function Home() {
         >
           <Clock className="w-4 h-4 shrink-0 text-amber-600" aria-hidden="true" />
           <span>
-            Backend is waking up. Retrying connection automatically in 30s — you can still fill
-            out the form.
+            Backend is waking up — the server stays stopped when nobody is
+            using it, so the first visit takes about 60 seconds
+            {wakeSeconds > 0 ? ` (${wakeSeconds}s so far)` : ""}. You can
+            fill out the form while you wait; the server stops itself
+            after 20 minutes with no uploads.
           </span>
+        </div>
+      )}
+      {backendStatus === "checking" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="w-full max-w-md mb-4 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs"
+        >
+          <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+          <span>Checking if the backend is up…</span>
         </div>
       )}
 
@@ -426,7 +479,7 @@ export default function Home() {
           {/* Submit */}
           <button
             type="submit"
-            disabled={status === "loading"}
+            disabled={status === "loading" || backendStatus !== "ready"}
             className="w-full min-h-12 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-medium py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
           >
             {status === "loading" ? (
@@ -434,6 +487,8 @@ export default function Home() {
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                 Processing…
               </>
+            ) : backendStatus !== "ready" ? (
+              "Waiting for backend…"
             ) : (
               "Generate & Send Brief"
             )}

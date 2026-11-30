@@ -1,0 +1,1 @@
+{"Statement":[{"Action":["ec2:StartInstances","ec2:DescribeInstances"],"Effect":"Allow","Resource":["arn:aws:ec2:ap-south-1:<ACCOUNT_ID>:instance/<INSTANCE_ID>"],"Sid":"WakeOnlyThisInstance"},{"Action":["ec2:DescribeInstances"],"Effect":"Allow","Resource":"*","Sid":"DescribeInstancesNeedsWildcard"}],"Version":"2012-10-17"}

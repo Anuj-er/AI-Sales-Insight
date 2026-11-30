@@ -37,3 +37,9 @@ variable "project_name" {
   type        = string
   default     = "sales-insight-backend"
 }
+
+variable "idle_minutes" {
+  description = "Minutes with no POST /api/upload after which the EC2 instance stops itself (wake-on-demand idle timeout)"
+  type        = number
+  default     = 20
+}

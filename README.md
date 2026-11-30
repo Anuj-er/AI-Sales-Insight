@@ -256,6 +256,8 @@ flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
 
 # Backend test suite (28 tests)
 pytest backend/tests -v
+# Wake Lambda tests (6 tests, no AWS calls — the EC2 client is faked)
+python -m pytest lambda/wake/tests -v
 
 # Frontend lint & production build
 cd frontend
@@ -321,6 +323,60 @@ To migrate or tear down:
 ./scripts/destroy.sh -var="my_ip=$(curl -s https://checkip.amazonaws.com)/32"
 ```
 
+### Wake-on-Demand (recommended for a low-traffic site)
+
+Instead of leaving the EC2 instance running 24/7 (~$8.25/month), the
+instance stays **stopped** and wakes only when someone visits the site,
+then stops itself after 20 minutes with no uploads. The bill is then
+about $0.65/month for the 8 GB disk, plus ~$0.011 for each hour the
+server is actually on — a 10-minute visit costs about $0.002. The
+Lambda that does the waking is in AWS Lambda's free tier (1M
+requests/month free).
+
+How it works:
+
+```text
+Visitor -> Vercel frontend -> GET /health fails (EC2 stopped)
+       -> POST /api/wake (Vercel server route, secret is server-side only)
+       -> Lambda Function URL (checks x-wake-secret, then StartInstances
+          only if the instance is stopped; pending/running = no-op)
+       -> EC2 boots -> systemd sales-insight.service runs
+          scripts/start-on-boot.sh -> docker compose up -d backend caddy
+       -> frontend polls GET /health every 5s for up to 120s, shows
+          "Backend is waking up — about 60 seconds", upload is disabled
+          until /health is ready
+       -> after 20 minutes with no POST /api/upload, cron runs
+          scripts/idle-stop.sh every 5 minutes and the instance stops
+          itself with shutdown -h now
+```
+
+Setup (after the EC2 steps above — nothing here creates AWS resources
+automatically):
+
+1. Deploy the Lambda by hand: see [lambda/wake/README.md](lambda/wake/README.md)
+   for the IAM role, function, Function URL, and env vars. The Lambda
+   can only `StartInstances` / `DescribeInstances` on that one instance.
+2. Set these Vercel environment variables (server-side only, never
+   `NEXT_PUBLIC_*`, never in git):
+   - `WAKE_URL` — the Lambda Function URL
+   - `WAKE_SECRET` — the same long random string set on the Lambda
+3. No code change is needed on the EC2 side for wake-on-demand:
+   `terraform/user_data.sh` installs the systemd service and the
+   idle-stop cron on first boot, and `terraform/main.tf` passes
+   `var.idle_minutes` (default 20) into it. Redeploy with
+   `terraform apply` if you change `idle_minutes`.
+
+If `WAKE_URL` is not set on Vercel, wake-on-demand is off: the frontend
+shows the backend as waking and retries `/health` every 30s, but no EC2
+start is issued. If a user takes longer than 20 minutes to fill out the
+form after waking, the server may stop before they submit — the submit
+button will show the wake message again and they can retry after it
+wakes.
+
+Manual stop / start: AWS Console → EC2 → Instance state → Stop / Start,
+or `aws ec2 stop-instances --instance-ids <id>`. Starting from the
+console also boots Docker automatically via the systemd service above.
+
 ---
 
 ## Project Structure
@@ -355,6 +411,7 @@ AI-Sales-Insight/
 │   ├── tsconfig.json
 │   └── src/app/
 │       ├── api/upload/route.ts
+│       ├── api/wake/route.ts
 │       ├── globals.css
 │       ├── layout.tsx
 │       └── page.tsx
@@ -362,12 +419,21 @@ AI-Sales-Insight/
 │   ├── api.md
 │   ├── architecture.md
 │   └── setup.md
+├── lambda/wake/
+│   ├── README.md
+│   ├── handler.py
+│   ├── iam-policy.json
+│   ├── requirements.txt
+│   └── tests/test_handler.py
 ├── scripts/
 │   ├── deploy.sh
-│   └── destroy.sh
+│   ├── destroy.sh
+│   ├── idle-stop.sh
+│   └── start-on-boot.sh
 ├── terraform/
 │   ├── main.tf
 │   ├── outputs.tf
+│   ├── sales-insight.service
 │   ├── user_data.sh
 │   └── variables.tf
 ├── Caddyfile
