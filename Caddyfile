@@ -1,0 +1,9 @@
+# Single site block.
+# When DOMAIN is set to a real hostname (e.g. sales-api.anujer.tech):
+#   Caddy provisions HTTPS automatically via ACME and redirects :80 -> :443.
+# When DOMAIN is unset or empty, docker-compose passes DOMAIN=:80
+#   (via ${DOMAIN:-:80}) so Caddy serves plain HTTP on :80 for any host
+#   (localhost, 127.0.0.1, or EC2 Elastic IP) without TLS redirects.
+{$DOMAIN::80} {
+	reverse_proxy backend:8000
+}

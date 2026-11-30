@@ -167,3 +167,12 @@ desktop.ini
 .idea/
 *.swp
 *.swo
+
+# Terraform
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.*
+terraform/*.tfplan
+terraform/crash.log
+terraform/terraform.tfvars
+

@@ -1,130 +1,396 @@
-# 📈 Sales Insight Automator
+# Sales Insight Automator
 
-![CI Status](https://github.com/Anuj-er/AI-Sales-Insight/actions/workflows/main.yml/badge.svg)
-![License](https://img.shields.io/github/license/Anuj-er/AI-Sales-Insight)
-![Vercel](https://img.shields.io/badge/Frontend-Live-brightgreen?logo=vercel)
-![Hugging Face](https://img.shields.io/badge/Backend-Live-brightgreen?logo=huggingface)
+A containerized sales analytics and reporting application with a Next.js upload dashboard, FastAPI processing backend, Groq narrative generation, Resend HTML email delivery, and a sandboxed local stdio MCP server.
 
-🌐 **Live App**: [ai-sales-in.vercel.app](https://ai-sales-in.vercel.app) | 📡 **API Docs**: [/docs](https://anuj-er-sales-insight.hf.space/docs)
-
-**A containerized, AI-powered ecosystem designed to transform raw quarterly sales data into actionable executive narratives via zero-latency LLM inference.**
+**Stack:** Next.js 16 (React 19, TypeScript, Tailwind CSS v4) | FastAPI (Python 3.11, pandas, openpyxl, slowapi) | Groq (`llama-3.1-8b-instant`) | Resend HTTP API | FastMCP (`stdio`) | Docker Compose | Caddy | Terraform (AWS EC2)
 
 ---
 
-## 🎯 Executive Summary
+## Features
 
-The **Sales Insight Automator** is a production-grade platform engineered to solve the "data overwhelm" challenge in high-velocity sales environments. By leveraging state-of-the-art Generative AI (Groq Llama 3.1), it ingests massive datasets and distills them into beautifully styled, professional HTML reports delivered instantly to stakeholder inboxes.
-
-### Why This Project Exists
-This system was developed to showcase the integration of **AI-Cloud DevOps** principles. It emphasizes security, infrastructure-as-code (Docker), and automated delivery pipelines (CI/CD), providing a robust foundation for enterprise-level data intelligence tools.
+- **Validated Spreadsheet Ingestion:** Accepts `.csv` and `.xlsx` uploads up to 10 MB and 100,000 rows (`backend/services/analytics.py`). Rejects empty files, invalid extensions, and duplicate column headers with HTTP `400`/`413`.
+- **Full-Dataset Analytics:** Auto-detects revenue, units, unit price, date, and categorical columns case-insensitively with synonym matching and unit-column safeguards. Computes total revenue and units, non-null mean/median revenue, categorical group-bys (capped at top 50 + `Other` bucket), monthly (MoM %) and weekly trends, top/bottom 5 revenue rows, and IQR outliers.
+- **Resilient AI Executive Summaries:** Prompts Groq (`llama-3.1-8b-instant`) using full-dataset aggregates and a sample preview (`backend/services/llm_service.py`) with exponential backoff retries. If Groq is unconfigured or unavailable, the API falls back to returning and emailing computed tables with an availability note instead of failing or emailing error text.
+- **Formatted HTML Email & Browser Report:** Builds a self-contained HTML report (`backend/services/email_service.py`) and dispatches it via Resend with retries on `429`/`5xx`. The web UI displays KPI cards, product/region rankings, monthly trend tables, an amber warning state if analytics succeed while email fails, and a client-side `Download Report` button.
+- **Local Stdio MCP Server:** Exposes analytics, trends, top performers, and report emailing over local `stdio` (`backend/mcp_server.py`) while enforcing a `SALES_DATA_DIR` path sandbox.
+- **Security Controls:** Server-side `X-API-Key` injection in the Next.js `/api/upload` proxy route (`frontend/src/app/api/upload/route.ts`), startup failure when backend `API_KEY` is unset, `EmailStr` recipient validation, and `5/hour` per-IP rate limiting.
 
 ---
 
-## 🏛 System Architecture
+## Architecture
 
-The application follows a decoupled, asynchronous micro-architecture designed for scalability and performance.
-
-### Logic Flow & Integration
-```mermaid
-graph TD
-    User((User/Executive)) -->|Uploads CSV/XLSX| Frontend[✨ Next.js UI]
-    Frontend -->|Signed REST Request| Backend[⚡ FastAPI Gateway]
-    
-    subgraph "AI Intelligence Layer"
-        Backend -->|Contextual Prompting| LLM{🧠 Groq Llama 3.1}
-        LLM -->|Narrative Generation| Backend
-    end
-    
-    subgraph "Dispatch System"
-        Backend -->|Markdown to HTML Transformation| Styles[🎨 CSS Inliner]
-        Styles -->|Resend HTTP API| EmailServer[📧 Mail Service]
-    end
-    
-    EmailServer -->|Delivers Insight Brief| User
+```text
++--------------------+     POST /api/upload      +-------------------------------+
+|   Browser UI       | ------------------------> | Next.js App Router            |
+|   (Next.js 16)     |                           | frontend/src/app/api/upload   |
+|                    |     GET /health (direct)  | injects X-API-Key server-side |
++--------------------+ -------------------+      +---------------+---------------+
+                                          |                      |
+                                          v                      v  POST /api/upload
+                                   +------+----------------------+------+
+                                   | Caddy Reverse Proxy (:80 / :443)   |
+                                   +------------------+-----------------+
+                                                      |
+                                                      v
++--------------------+     stdio (FastMCP)     +------+-------------------------+
+| Local AI Client    | ----------------------> | Shared Python Analytics Core   |
+| (Claude Desktop)   |                         | backend/services/analytics.py  |
++--------------------+                         +--+-------------+---------------+
+                                                  |             |
+                                    Groq API      |             | Resend HTTP API
+                                    (threadpool)  v             v (threadpool)
+                                          +-------+----+   +----+--------+
+                                          | Groq Cloud |   |   Resend    |
+                                          +------------+   +-------------+
 ```
 
-### Repository Structure
-```mermaid
-graph LR
-    Root[Sales-Automator] --> Backend[backend/]
-    Root --> Frontend[frontend/]
-    Root --> Docs[documentation/]
-    Root --> Config[.github/]
-    
-    Backend --> B_Routes[routes/]
-    Backend --> B_Services[services/]
-    Backend --> B_Main[main.py]
-    
-    Frontend --> F_App[src/app/]
-    Frontend --> F_Public[public/]
-    
-    Docs --> API[api.md]
-    Docs --> Setup[setup.md]
-```
+The FastAPI upload route (`backend/routes/upload.py`) offloads synchronous Groq and Resend calls via `asyncio.to_thread` so the event loop remains non-blocking. Both the HTTP API and the local MCP server share the same parsing, validation, analytics, LLM, and HTML email modules.
 
 ---
 
-## 🛠 Features & Capabilities
+## Quick Start (Local)
 
-- **🚀 High-Performance Parsing**: Asynchronous handling of multi-megabyte sales datasets using FastAPI.
-- **🧠 Intelligent Narratives**: Context-aware summaries that identify trends, anomalies, and performance metrics using Llama 3.1.
-- **📧 Automated Professional Reporting**: Clean, branded HTML email dispatch via the **Resend HTTP API** (no SMTP — works on all cloud hosts).
-- **🔒 Enterprise Security**: 
-  - **X-API-Key Protection**: Strict authentication for all inference endpoints.
-  - **IP Rate Limiting**: 5 requests/hour per IP to prevent email abuse and LLM cost runaway.
-  - **CORS Hardening**: Granular origin control for production environments.
-  - **Environment Isolation**: Zero hardcoded secrets; strictly `dotenv` driven.
-- **🐳 Container First**: Optimized Multi-stage Docker builds for minimal footprint.
+### Prerequisites
 
----
+- Docker Engine and Docker Compose (`docker compose`)
+- Python 3.11+ and Node.js 20+ (only required for running services outside Docker or running the local MCP server)
 
-## 🌐 Production Deployment Guide
-
-### Phase 1: Backend (Hugging Face Space)
-1. **Space Setup**: Create a new **Docker** Space on [Hugging Face](https://huggingface.co/spaces) and link your GitHub repo or upload the `backend/` directory.
-2. **Runtime**: The Space uses the provided `backend/Dockerfile` automatically.
-3. **Environment Variables** (set in Space Settings → Repository Secrets):
-   - `GROQ_API_KEY`: Your Groq token.
-   - `API_KEY`: Your custom `X-API-Key` secret.
-   - `ALLOWED_ORIGINS`: Your Vercel URL, e.g. `https://ai-sales-in.vercel.app`.
-   - `RESEND_API_KEY`: API key from [resend.com](https://resend.com) — used for email delivery.
-   - `SENDER_EMAIL`: A verified sender address on your Resend domain (e.g. `noreply@yourdomain.com`).
-
-> 💡 **Why Resend instead of SMTP?** Most cloud hosts (including Hugging Face Spaces) block outbound SMTP ports (465/587), causing silent email failures. The backend already uses the **Resend HTTP API** (`POST https://api.resend.com/emails`) so no code changes are needed — just supply the two secrets above. Sign up free at [resend.com](https://resend.com), verify a custom domain via DNS, and generate an API key.
-
-4. **Live Backend**: [anuj-er-sales-insight.hf.space](https://anuj-er-sales-insight.hf.space)
-
-### Phase 2: Frontend (Vercel)
-1. **Import Project**: Select the `frontend` directory in the Vercel dashboard.
-2. **Environment Variables**:
-   - `NEXT_PUBLIC_API_URL`: Your Hugging Face Space URL (`https://anuj-er-sales-insight.hf.space`).
-   - `NEXT_PUBLIC_API_KEY`: Must match the `API_KEY` set on the backend.
-3. **Deploy**: Vercel will automatically detect the Next.js framework and handle the build.
-4. **Live Frontend**: [ai-sales-in.vercel.app](https://ai-sales-in.vercel.app)
-
----
-
-## 🧪 Local Orchestration
-
-For rapid local testing and development:
+### 1. Docker Compose
 
 ```bash
-# Clone the repository
 git clone https://github.com/Anuj-er/AI-Sales-Insight.git
 cd AI-Sales-Insight
-
-# Configure local env
 cp .env.example .env
-
-# Spin up the entire stack
-docker-compose up --build
 ```
 
-Access the UI at `http://localhost:3000` and the API documentation at `http://localhost:8000/docs`.
+Edit `.env` and set at least `API_KEY`, `GROQ_API_KEY`, and `RESEND_API_KEY` (leave `DOMAIN=` empty for local HTTP):
+
+```bash
+docker compose up --build -d
+```
+
+Or use the startup helper script:
+
+```bash
+./start.sh
+```
+
+Local endpoints:
+
+- Web UI: `http://localhost:3000`
+- Backend Health: `http://localhost:8000/health` (or `http://localhost/health` via Caddy when host port `80` is free)
+- Swagger UI: `http://localhost:8000/docs`
+
+Stop the stack:
+
+```bash
+docker compose down
+```
+
+Note: `docker-compose.yml` mounts `./backend:/app` for local hot-reload convenience. Remove or comment out that bind-mount before building a standalone production backend image.
+
+### 2. Local Development (Without Docker)
+
+**Backend:**
+
+```bash
+python3.11 -m venv .venv
+source .venv/bin/activate
+pip install -r backend/requirements.txt
+
+export API_KEY="dev-local-key"
+export GROQ_API_KEY="your_groq_api_key"
+export RESEND_API_KEY="your_resend_api_key"
+export SENDER_EMAIL="onboarding@resend.dev"
+
+PYTHONPATH=backend uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+**Frontend (in a second terminal):**
+
+```bash
+cd frontend
+npm ci
+API_KEY="dev-local-key" BACKEND_URL="http://localhost:8000" NEXT_PUBLIC_API_URL="http://localhost:8000" npm run dev
+```
+
+### Sample Dataset
+
+The repository includes [upload.csv](upload.csv) (12 Q1 2026 sales rows across Electronics, Home Appliances, and Furniture; total revenue `1273400.0`, total units `1110`) for testing uploads and MCP queries.
 
 ---
 
-## 📜 License & Compliance
-This project is licensed under the **MIT License**. See the [LICENSE](LICENSE) file for details.
+## Environment Variables
 
-Developed with ❤️ for **Rabbitt AI**.
+See [.env.example](.env.example) for a template. Never commit `.env`.
+
+| Variable | Required | Default | Scope | Description |
+| --- | --- | --- | --- | --- |
+| `API_KEY` | Yes | None | Backend, Next.js server route | Shared secret sent in `X-API-Key`. Backend refuses startup if unset. |
+| `GROQ_API_KEY` | Recommended | None | Backend, Local MCP | Groq API key for `llama-3.1-8b-instant`. Missing key triggers table-only fallback. |
+| `RESEND_API_KEY` | Recommended | None | Backend, Local MCP | Resend HTTP API key for sending HTML email reports. |
+| `SENDER_EMAIL` | Optional | `onboarding@resend.dev` | Backend, Local MCP | Sender address accepted by Resend. |
+| `ALLOWED_ORIGINS` | Optional | `http://localhost:3000,http://localhost:3001,https://ai-sales-in.vercel.app` | Backend | Comma-separated CORS allowed origins. |
+| `DOMAIN` | Optional | `:80` (via Compose) | Caddy reverse proxy | Bare hostname for auto-HTTPS via ACME (for example `sales-api.anujer.tech`); when empty or unset, Caddy serves plain HTTP on `:80`. |
+| `PORT` | Optional | `8000` | Backend | FastAPI Uvicorn listening port. |
+| `NEXT_PUBLIC_API_URL` | Optional | `http://localhost:8000` | Frontend (browser) | Public backend base URL (no `/api` suffix) used for `/health` polling and fallback forwarding. |
+| `BACKEND_URL` | Optional | `http://backend:8000` (Compose) | Next.js server route | Internal backend URL used by `POST /api/upload` when proxying uploads. |
+| `SALES_DATA_DIR` | Optional | Repository root | Local MCP server | Root directory allowlist enforced by `backend/mcp_server.py`. |
+
+---
+
+## API Reference Summary
+
+Full schema and error documentation are in [documentation/api.md](documentation/api.md).
+
+### `GET /health` (FastAPI Backend)
+
+Returns service health without authentication:
+
+```json
+{
+  "status": "healthy"
+}
+```
+
+### `POST /api/upload` (Next.js Server Proxy -> FastAPI Backend)
+
+- **Browser to Next.js:** `POST /api/upload` (`multipart/form-data` with `file` and `email`). No API key is sent from the browser; `frontend/src/app/api/upload/route.ts` injects `X-API-Key` server-side.
+- **Direct FastAPI call:** `POST http://localhost:8000/api/upload` with `X-API-Key` header (rate-limited to `5/hour` per IP).
+
+Example direct request using the bundled sample file:
+
+```bash
+curl -X POST http://localhost:8000/api/upload \
+  -H "X-API-Key: dev-local-key" \
+  -F "email=recipient@example.com" \
+  -F "file=@upload.csv"
+```
+
+Example `200 OK` response shape:
+
+```json
+{
+  "message": "Summary generated and sent to recipient@example.com successfully.",
+  "email_sent": true,
+  "summary": "...",
+  "llm_note": null,
+  "analytics": {
+    "row_count": 12,
+    "column_count": 8,
+    "columns": ["Date", "Product_Category", "Region", "Units_Sold", "Unit_Price", "Revenue", "Status", "Sales_Rep"],
+    "detected_columns": {},
+    "totals": {
+      "revenue": 1273400.0,
+      "units": 1110,
+      "average_revenue": 106116.67,
+      "median_revenue": 81500.0,
+      "row_count": 12
+    },
+    "date_range": {"start": "2026-01-05", "end": "2026-03-12"},
+    "group_bys": {},
+    "top_performers": {},
+    "monthly_trend": [],
+    "weekly_trend": [],
+    "top_5_by_revenue": [],
+    "bottom_5_by_revenue": [],
+    "outliers": {}
+  },
+  "report_html": "<!DOCTYPE html>..."
+}
+```
+
+Error codes: `400` (empty, malformed, invalid extension, duplicate column names, >100,000 rows), `401` (invalid `X-API-Key`), `413` (>10 MB), `422` (invalid email/form fields), `429` (rate limit), `500`/`502`.
+
+---
+
+## Local MCP Usage (stdio)
+
+The MCP server runs locally over `stdio` only (no HTTP listener) and reuses `backend/services/analytics.py`, `llm_service.py`, and `email_service.py`. See [backend/README.md](backend/README.md) for detailed examples.
+
+### Path Sandbox
+
+All file-accepting tools resolve symlinks and reject paths outside `SALES_DATA_DIR` (defaults to the repository root) with `ValueError: Access denied: ...`.
+
+### Exposed Capabilities
+
+- **Tools:**
+  - `analyze_sales_file(file_path, email=None)` — Computes full-dataset analytics and optional Groq summary; emails HTML report only if `email` is provided.
+  - `get_top_performers(file_path, group_by="product", limit=5)` — Ranks segments by revenue/units (`limit` 1–100); raises `ValueError` if the resolved column has no group-by aggregates.
+  - `get_sales_trends(file_path)` — Returns monthly (with MoM %) and weekly trends.
+  - `email_sales_report(file_path, email)` — Logs recipient/path and sends the styled HTML report via Resend.
+- **Resource:** `sales://schema` — Supported extensions, size/row limits, and column synonyms.
+- **Prompt:** `executive_summary` — Structured prompt guiding desktop clients through schema, analysis, rankings, and trend calls.
+
+### Claude Desktop Config (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "sales-insight-automator": {
+      "command": "/path/to/AI-Sales-Insight/.venv/bin/python",
+      "args": [
+        "-m",
+        "backend.mcp_server"
+      ],
+      "env": {
+        "PYTHONPATH": "/path/to/AI-Sales-Insight",
+        "SALES_DATA_DIR": "/path/to/AI-Sales-Insight",
+        "GROQ_API_KEY": "your_groq_api_key_here",
+        "RESEND_API_KEY": "your_resend_api_key_here",
+        "SENDER_EMAIL": "onboarding@resend.dev"
+      }
+    }
+  }
+}
+```
+
+---
+
+## Testing & Verification
+
+```bash
+# Backend syntax & lint
+python -m py_compile backend/main.py backend/mcp_server.py backend/routes/upload.py backend/services/analytics.py backend/services/llm_service.py backend/services/email_service.py
+flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
+
+# Backend test suite (28 tests)
+pytest backend/tests -v
+
+# Frontend lint & production build
+cd frontend
+npm run lint
+npm run build
+```
+
+What the 28 pytest tests cover:
+
+- `backend/tests/test_analytics.py` (8 tests): Exact aggregates on `upload.csv` (`revenue: 1273400.0`, `units: 1110`), case-insensitive synonym matching, IQR outlier detection, invalid/empty file errors, `100,000`-row limit enforcement, duplicate column rejection (`400`), `NaN` exclusion from mean/median, and preventing `Total_Units` from matching revenue synonyms.
+- `backend/tests/test_api.py` (10 tests): Startup failure when `API_KEY` is missing, `GET /health`, `X-API-Key` auth enforcement, `400`/`413`/`422` validation responses, successful mocked upload flow, and LLM failure fallback (still sends HTML tables with fallback note).
+- `backend/tests/test_llm_and_email.py` (4 tests): Groq missing-key error, Groq retry exhaustion, Resend `503` retry backoff recovery, and HTML report table/fallback rendering.
+- `backend/tests/test_mcp_server.py` (6 tests): `analyze_sales_file` without emailing, `get_top_performers` and `get_sales_trends`, invalid path/extension rejection, `SALES_DATA_DIR` path sandbox enforcement, FastMCP tool/resource/prompt registration, and error handling for non-groupable columns.
+
+---
+
+## AWS Deployment (Deployment Reference Only)
+
+**Note:** This repository provides Terraform and shell scripts for self-hosting on AWS EC2, paired with a Vercel frontend. No AWS resources are provisioned by this codebase automatically, and no live AWS backend URL is claimed here.
+
+Infrastructure definitions live in [terraform/main.tf](terraform/main.tf), [terraform/variables.tf](terraform/variables.tf), [terraform/outputs.tf](terraform/outputs.tf), and [terraform/user_data.sh](terraform/user_data.sh).
+
+### Infrastructure & Cost (`ap-south-1`)
+
+- **Compute & OS:** Single Ubuntu 24.04 EC2 instance (`t3.micro` default; `-var="instance_type=t2.micro"` optional) with 8 GB `gp3` root EBS volume, IMDSv2 required, and an Elastic IP.
+- **Security Group:** Port `22` (restricted to `var.my_ip`), port `80`, and port `443`. Port `8000` is **not** exposed publicly — all external traffic goes through Caddy on ports `80`/`443`.
+- **Estimated AWS Cost:** `t3.micro` (~`$7.60/month`) + 8 GB `gp3` (~`$0.65/month`) is approximately `~$8.25/month` (`t2.micro` qualifies for `$0/month` during the 12-month AWS Free Tier if eligible).
+
+### Provision & Deploy Commands
+
+1. **Provision EC2 and Elastic IP:**
+
+   ```bash
+   cd terraform
+   terraform init
+   terraform apply -var="my_ip=$(curl -s https://checkip.amazonaws.com)/32"
+   cd ..
+   ```
+
+2. **Configure `.env` and DNS:**
+   - For HTTP-only access via `http://<EIP>`, keep `DOMAIN=` empty in `.env`. Caddy binds `:80` (`DOMAIN=${DOMAIN:-:80}`).
+   - For automatic HTTPS via ACME, point an `A` record (for example `sales-api.anujer.tech`) at the Terraform `public_ip` output and set `DOMAIN=sales-api.anujer.tech` in `.env`.
+
+3. **Deploy Backend + Caddy to EC2:**
+
+   ```bash
+   ./scripts/deploy.sh <EC2_ELASTIC_IP>
+   ```
+
+   (`scripts/deploy.sh` checks for a clean working tree on the instance, fast-forward pulls `main`, copies `.env`, starts `backend` and `caddy`, and polls `/health`.)
+
+4. **Configure Vercel Frontend:**
+   - Set `NEXT_PUBLIC_API_URL` to `https://<your-domain>` (or `http://<EIP>` for HTTP-only). Do not use `http://<EIP>:8000`, as port `8000` is blocked by the security group.
+   - Set server-side `API_KEY` matching the backend `.env`.
+
+### Portability & Terraform State Warning
+
+Terraform state is stored locally in `terraform/terraform.tfstate` (gitignored). Back up `terraform.tfstate` before switching machines or AWS accounts so Terraform can still manage or destroy your resources.
+
+To migrate or tear down:
+
+```bash
+./scripts/destroy.sh -var="my_ip=$(curl -s https://checkip.amazonaws.com)/32"
+```
+
+---
+
+## Project Structure
+
+```text
+AI-Sales-Insight/
+├── backend/
+│   ├── __init__.py
+│   ├── Dockerfile
+│   ├── README.md
+│   ├── limiter.py
+│   ├── main.py
+│   ├── mcp_server.py
+│   ├── requirements.txt
+│   ├── middleware/auth.py
+│   ├── routes/upload.py
+│   ├── services/
+│   │   ├── analytics.py
+│   │   ├── email_service.py
+│   │   └── llm_service.py
+│   └── tests/
+│       ├── conftest.py
+│       ├── test_analytics.py
+│       ├── test_api.py
+│       ├── test_llm_and_email.py
+│       └── test_mcp_server.py
+├── frontend/
+│   ├── Dockerfile
+│   ├── eslint.config.mjs
+│   ├── next.config.ts
+│   ├── package.json
+│   ├── tsconfig.json
+│   └── src/app/
+│       ├── api/upload/route.ts
+│       ├── globals.css
+│       ├── layout.tsx
+│       └── page.tsx
+├── documentation/
+│   ├── api.md
+│   ├── architecture.md
+│   └── setup.md
+├── scripts/
+│   ├── deploy.sh
+│   └── destroy.sh
+├── terraform/
+│   ├── main.tf
+│   ├── outputs.tf
+│   ├── user_data.sh
+│   └── variables.tf
+├── Caddyfile
+├── CONTRIBUTING.md
+├── LICENSE
+├── README.md
+├── .env.example
+├── .gitignore
+├── docker-compose.yml
+├── start.sh
+└── upload.csv
+```
+
+---
+
+## Documentation
+
+- [Architecture Overview](documentation/architecture.md)
+- [API Reference](documentation/api.md)
+- [Setup Guide](documentation/setup.md)
+- [Backend & Local MCP Guide](backend/README.md)
+
+## Contributing & License
+
+- Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md).
+- License: MIT — see [LICENSE](LICENSE).
