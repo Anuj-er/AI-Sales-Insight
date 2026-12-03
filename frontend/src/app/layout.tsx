@@ -12,14 +12,18 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const title = "Sales Insight Automator";
+const description = "Turn a CSV or Excel sales file into a report with revenue trends, product rankings, and an AI executive summary. Download the report or receive it by email.";
+const logo = { url: "/logo.png", width: 640, height: 640, alt: "Sales Insight Automator logo" };
+
 export const metadata: Metadata = {
-  title: "Sales Insight Automator | AI-Powered Data Analytics",
-  description: "Upload your quarterly sales data and instantly generate professional executive narrative reports securely delivered to your inbox.",
-  keywords: ["sales analysis", "AI", "automated reporting", "Groq AI"],
-  icons: {
-    icon: "/logo.png",
-    apple: "/logo.png",
-  },
+  metadataBase: new URL("https://ai-sales-in.vercel.app"),
+  title,
+  description,
+  alternates: { canonical: "/" },
+  icons: { apple: "/logo.png" },
+  openGraph: { type: "website", url: "/", siteName: title, title, description, images: [logo] },
+  twitter: { card: "summary", title, description, images: [logo] },
 };
 
 export default function RootLayout({

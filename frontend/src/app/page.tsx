@@ -285,22 +285,15 @@ export default function Home() {
   const monthlyTrend = analytics?.monthly_trend || [];
 
   return (
-    <main className="min-h-screen bg-slate-50 flex flex-col items-center justify-center px-4 py-10 sm:px-6">
-      {/* Page header */}
-      <header className="w-full max-w-md mb-6 flex flex-col items-center">
-        <Image
-          src="/logo.png"
-          alt="Sales Insight Automator"
-          width={44}
-          height={44}
-          className="mb-3"
-        />
-        <h1 className="text-xl font-semibold text-slate-900 tracking-tight text-center">
-          Sales Insight Automator
-        </h1>
-        <p className="text-sm text-slate-600 mt-1.5 text-center leading-relaxed max-w-sm">
-          Upload your sales data and receive an AI&#8209;generated executive summary straight to your
-          inbox.
+    <main className="min-h-screen bg-linear-to-b from-emerald-50 via-slate-50 to-slate-50 flex flex-col items-center px-4 py-8 sm:px-6 sm:py-12">
+      <header className="w-full max-w-xl mb-6">
+        <div className="flex items-center gap-3 mb-6">
+          <Image src="/logo.png" alt="" width={40} height={40} className="rounded-xl" />
+          <span className="text-sm font-semibold tracking-tight text-slate-800">Sales Insight Automator</span>
+        </div>
+        <h1 className="text-3xl sm:text-4xl font-semibold tracking-tight text-slate-950">Create a sales report</h1>
+        <p className="mt-2 max-w-lg text-base leading-relaxed text-slate-600">
+          Upload a spreadsheet to review sales trends and top performers, then download your report or receive it by email.
         </p>
       </header>
 
@@ -309,7 +302,7 @@ export default function Home() {
         <div
           role="status"
           aria-live="polite"
-          className="w-full max-w-md mb-4 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs"
+          className="w-full max-w-xl mb-4 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs"
         >
           <Clock className="w-4 h-4 shrink-0 text-amber-600" aria-hidden="true" />
           <span>
@@ -326,7 +319,7 @@ export default function Home() {
         <div
           role="status"
           aria-live="polite"
-          className="w-full max-w-md mb-4 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs"
+          className="w-full max-w-xl mb-4 flex items-center gap-2.5 px-4 py-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-700 text-xs"
         >
           <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
           <span>Checking if the backend is up…</span>
@@ -336,7 +329,7 @@ export default function Home() {
       {/* Upload Form Card */}
       <section
         aria-label="Upload sales dataset"
-        className="w-full max-w-md bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8"
+        className="w-full max-w-xl bg-white rounded-2xl border border-slate-200 shadow-lg shadow-slate-900/5 p-5 sm:p-8"
       >
         <form onSubmit={handleSubmit} noValidate className="space-y-5">
           {/* File upload zone */}
@@ -346,19 +339,19 @@ export default function Home() {
             </span>
             <div
               {...getRootProps()}
-              className={`rounded-xl p-6 flex flex-col items-center justify-center cursor-pointer transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 ${
+              className={`rounded-xl p-6 flex flex-col items-center justify-center cursor-pointer transition-all duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${
                 isDragActive
-                  ? "border-2 border-sky-400 bg-sky-50"
+                  ? "border-2 border-emerald-400 bg-emerald-50"
                   : file
                   ? "border border-slate-300 bg-slate-50"
-                  : "border-2 border-dashed border-slate-300 bg-slate-50/50 hover:bg-slate-50 hover:border-slate-400"
+                  : "border-2 border-dashed border-emerald-700/35 bg-emerald-50/40 hover:bg-emerald-50 hover:border-emerald-600"
               }`}
             >
               <input {...getInputProps({ "aria-label": "Upload CSV or XLSX sales file" })} />
               {file ? (
                 <div className="flex items-center gap-3 w-full">
-                  <div className="w-9 h-9 rounded-lg bg-sky-50 border border-sky-200 flex items-center justify-center shrink-0">
-                    <FileText className="w-4 h-4 text-sky-600" aria-hidden="true" />
+                  <div className="w-9 h-9 rounded-lg bg-emerald-50 border border-emerald-200 flex items-center justify-center shrink-0">
+                    <FileText className="w-4 h-4 text-emerald-600" aria-hidden="true" />
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className="text-sm font-medium text-slate-800 truncate">{file.name}</p>
@@ -371,16 +364,16 @@ export default function Home() {
                 <>
                   <div
                     className={`w-10 h-10 rounded-xl flex items-center justify-center mb-3 ${
-                      isDragActive ? "bg-sky-100" : "bg-slate-100"
+                      isDragActive ? "bg-emerald-100" : "bg-slate-100"
                     }`}
                   >
                     <UploadCloud
-                      className={`w-5 h-5 ${isDragActive ? "text-sky-600" : "text-slate-500"}`}
+                      className={`w-5 h-5 ${isDragActive ? "text-emerald-600" : "text-slate-500"}`}
                       aria-hidden="true"
                     />
                   </div>
                   <p className="text-sm font-medium text-slate-700">
-                    {isDragActive ? "Release to upload" : "Drop your file here"}
+                    {isDragActive ? "Release to upload" : "Choose a file or drag it here"}
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
                     CSV or XLSX &middot; up to 10 MiB, subject to the host’s upload limit
@@ -419,7 +412,7 @@ export default function Home() {
                 autoCapitalize="none"
                 spellCheck={false}
                 aria-describedby={emailHelpId}
-                className="w-full min-h-12 pl-9 pr-4 py-2.5 text-base sm:text-sm border border-slate-300 rounded-xl bg-white text-slate-900 placeholder-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600 transition-all"
+                className="w-full min-h-12 pl-9 pr-4 py-2.5 text-base sm:text-sm border border-slate-300 rounded-xl bg-white text-slate-900 placeholder-slate-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 transition-all"
                 required
               />
             </div>
@@ -429,7 +422,7 @@ export default function Home() {
           <button
             type="submit"
             disabled={status === "loading" || backendStatus !== "ready"}
-            className="w-full min-h-12 bg-slate-900 hover:bg-slate-800 active:bg-slate-950 text-white text-sm font-medium py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
+            className="w-full min-h-12 bg-emerald-800 hover:bg-emerald-900 active:bg-emerald-950 text-white text-sm font-medium py-2.5 px-4 rounded-xl flex items-center justify-center gap-2 transition-all duration-150 disabled:opacity-50 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
           >
             {status === "loading" ? (
               <>
@@ -439,7 +432,7 @@ export default function Home() {
             ) : backendStatus !== "ready" ? (
               "Waiting for backend…"
             ) : (
-              "Generate & Send Brief"
+              "Generate & send report"
             )}
           </button>
 
@@ -471,7 +464,7 @@ export default function Home() {
       {analytics && (
         <section
           aria-label="Computed sales report"
-          className="w-full max-w-4xl mt-8 bg-white rounded-2xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6"
+          className="w-full max-w-4xl mt-8 bg-white rounded-2xl border border-slate-200 shadow-lg shadow-slate-900/5 p-5 sm:p-8 space-y-6"
         >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 border-b border-slate-200 pb-4">
             <div>
@@ -486,7 +479,7 @@ export default function Home() {
             <button
               type="button"
               onClick={handleDownloadReport}
-              className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sky-600"
+              className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
               Download Report
