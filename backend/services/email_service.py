@@ -306,7 +306,6 @@ def build_report_html(
             <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:20px 40px;text-align:center;">
               <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">This report was generated automatically by</p>
               <p style="margin:0 0 8px;font-size:13px;font-weight:600;color:#475569;">Sales Insight Automator</p>
-              <p style="margin:0;font-size:11px;color:#94a3b8;letter-spacing:1px;text-transform:uppercase;">Powered by Groq &middot; FastAPI &middot; Next.js</p>
             </td>
           </tr>
         </table>

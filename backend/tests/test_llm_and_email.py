@@ -148,3 +148,11 @@ def test_unexpected_sdk_setup_failure_still_has_safe_fallback(monkeypatch):
         with pytest.raises(LLMServiceError) as error:
             generate_sales_summary(pd.DataFrame({"Amount": [4]}))
     assert "unavailable" in error.value.public_note and "sensitive" not in str(error.value)
+
+
+def test_report_narrative_formats_markdown_and_omits_stack_credit():
+    report = build_report_html(summary="### Regional sales\n\n- **South** leads.\n\n| Region | Units |\n| --- | --- |\n| South | 289 |")
+    assert "<h3>Regional sales</h3>" in report
+    assert "<li><strong>South</strong> leads.</li>" in report
+    assert "<td>289</td>" in report
+    assert "Powered by" not in report

@@ -17,3 +17,24 @@ body {
   color: var(--foreground);
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
 }
+
+.sales-narrative {
+  color: #334155;
+  font-size: .9375rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+  overflow-x: auto;
+}
+
+.sales-narrative > * + * { margin-top: .85rem; }
+.sales-narrative h4 { margin-top: 1.5rem; color: #065f46; font-weight: 650; }
+.sales-narrative > :first-child { margin-top: 0; }
+.sales-narrative strong { color: #0f172a; }
+.sales-narrative ul, .sales-narrative ol { padding-left: 1.5rem; }
+.sales-narrative ul { list-style: disc; }
+.sales-narrative ol { list-style: decimal; }
+.sales-narrative li + li { margin-top: .4rem; }
+.sales-narrative li::marker { color: #047857; }
+.sales-narrative table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.sales-narrative th, .sales-narrative td { padding: .55rem .75rem; border-bottom: 1px solid #dbe5e1; text-align: left; }
+.sales-narrative th { background: #ecfdf5; color: #064e3b; }

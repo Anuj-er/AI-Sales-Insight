@@ -2,6 +2,8 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { createBackendPoll, readUploadResponse, type BackendStatus } from "./backend-status";
+import { reportNarrative } from "./narrative";
+import type { ReactNode } from "react";
 import Image from "next/image";
 import { useDropzone } from "react-dropzone";
 import {
@@ -119,7 +121,7 @@ export default function Home() {
   const [email, setEmail] = useState("");
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "warning" | "error">("idle");
   const [message, setMessage] = useState("");
-  const [result, setResult] = useState<UploadResponsePayload | null>(null);
+  const [result, setResult] = useState<(UploadResponsePayload & { narrative: ReactNode }) | null>(null);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
   const [healthCheckId, setHealthCheckId] = useState(0);
 
@@ -227,7 +229,7 @@ export default function Home() {
         return;
       }
 
-      setResult(data);
+      setResult({ ...data, narrative: data.summary ? reportNarrative(data.report_html) : null });
       if (data.email_sent === false && data.analytics) {
         // Analytics succeeded but email delivery failed — warning, not success
         setStatus("warning");
@@ -524,12 +526,12 @@ export default function Home() {
 
           {/* LLM Narrative or Fallback Note */}
           {result?.summary ? (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-5">
-              <h3 className="text-sm font-semibold text-slate-900 mb-2">AI Narrative</h3>
-              <div className="text-sm text-slate-700 leading-relaxed whitespace-pre-wrap">
-                {result.summary}
+            <section aria-labelledby="narrative-title" className="rounded-xl border border-slate-200 border-t-4 border-t-emerald-700 bg-white p-5 sm:p-7">
+              <h3 id="narrative-title" className="mb-4 text-xl font-semibold tracking-tight text-slate-950">Executive brief</h3>
+              <div className="sales-narrative">
+                {result.narrative ?? <p className="whitespace-pre-wrap">{result.summary}</p>}
               </div>
-            </div>
+            </section>
           ) : result?.llm_note ? (
             <div
               role="status"
@@ -697,9 +699,6 @@ export default function Home() {
         </section>
       )}
 
-      <footer className="mt-8 text-xs text-slate-500 tracking-widest uppercase text-center">
-        Powered by Next.js &middot; FastAPI &middot; Groq
-      </footer>
     </main>
   );
 }
