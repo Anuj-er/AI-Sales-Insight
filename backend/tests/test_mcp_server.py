@@ -115,3 +115,11 @@ def test_get_top_performers_raises_on_missing_group_by_column():
     # fail because numeric columns are not group-by dimensions.
     with pytest.raises(ValueError, match="no group-by aggregates"):
         get_top_performers(SAMPLE_CSV, group_by="revenue", limit=5)
+
+
+def test_rankings_above_50_exclude_combined_bucket(tmp_path, monkeypatch):
+    monkeypatch.setattr("mcp_server._SALES_DATA_DIR", tmp_path)
+    path = tmp_path / "ranking.csv"
+    path.write_text("Product,Amount\n" + "".join(f"p{i},{i}\n" for i in range(80)))
+    rows = get_top_performers(str(path), "product", 60)["performers"]
+    assert len(rows) == 60 and rows[-1]["name"] == "p20"

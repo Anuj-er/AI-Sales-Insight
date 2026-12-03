@@ -19,6 +19,8 @@ from services.analytics import (  # noqa: E402
     ALLOWED_EXTENSIONS,
     MAX_FILE_SIZE_BYTES,
     MAX_ROWS,
+    MAX_WORKSHEET_CELLS,
+    MAX_XLSX_EXPANDED_BYTES,
     AnalyticsError,
     compute_aggregates,
     load_dataframe,
@@ -95,11 +97,8 @@ def _generate_narrative_safe(df, aggregates: dict[str, Any]) -> tuple[str | None
         summary = generate_sales_summary(df, aggregates=aggregates)
         return summary, None
     except LLMServiceError as exc:
-        logger.warning("mcp_llm_unavailable", extra={"error": str(exc)})
-        return None, (
-            "AI narrative generation is unavailable (check GROQ_API_KEY). "
-            "Computed full-dataset analytics are returned."
-        )
+        logger.warning("Narrative unavailable: %s", exc)
+        return None, exc.public_note
 
 
 @mcp.tool()
@@ -161,7 +160,7 @@ def get_top_performers(
 
     try:
         df = load_dataframe(safe_path)
-        aggregates = compute_aggregates(df)
+        aggregates = compute_aggregates(df, group_limit=max(50, limit))
         resolved_col = resolve_group_by_column(
             df,
             group_by=group_by,
@@ -257,6 +256,8 @@ def get_sales_schema() -> str:
             "max_file_size_bytes": MAX_FILE_SIZE_BYTES,
             "max_file_size_mb": MAX_FILE_SIZE_BYTES // (1024 * 1024),
             "max_rows": MAX_ROWS,
+            "max_worksheet_cells": MAX_WORKSHEET_CELLS,
+            "max_xlsx_expanded_bytes": MAX_XLSX_EXPANDED_BYTES,
         },
         "auto_detected_columns": {
             "revenue": ["revenue", "total_revenue", "sales", "total_sales", "amount", "total"],

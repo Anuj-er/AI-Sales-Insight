@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "Sales Insight Automator | AI-Powered Data Analytics",
   description: "Upload your quarterly sales data and instantly generate professional executive narrative reports securely delivered to your inbox.",
-  keywords: ["sales analysis", "AI", "automated reporting", "Groq AI", "Llama 3"],
+  keywords: ["sales analysis", "AI", "automated reporting", "Groq AI"],
   icons: {
     icon: "/logo.png",
     apple: "/logo.png",

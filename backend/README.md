@@ -7,7 +7,7 @@ FastAPI backend and local **stdio** Model Context Protocol (MCP) server for pars
 - Entry point: `main.py`
 - Endpoint: `POST /api/upload` (requires `X-API-Key`, rate-limited to `5/hour` per IP, 10 MB / 100,000-row limits)
 - Health check: `GET /health`
-- Required env vars: `API_KEY`, `GROQ_API_KEY`, `RESEND_API_KEY`, `SENDER_EMAIL`, `ALLOWED_ORIGINS`
+- Startup requires `API_KEY`. Narrative generation uses `GROQ_API_KEY` and defaults to `openai/gpt-oss-20b`. `GROQ_MODEL` can override it. Email uses `RESEND_API_KEY` and requires a verified sender for recipients outside the Resend test account.
 
 ## Local MCP Server (stdio only)
 

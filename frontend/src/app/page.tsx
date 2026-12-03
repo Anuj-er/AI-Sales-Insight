@@ -1,6 +1,7 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { createBackendPoll, readUploadResponse, type BackendStatus } from "./backend-status";
 import Image from "next/image";
 import { useDropzone } from "react-dropzone";
 import {
@@ -63,6 +64,7 @@ interface AnalyticsPayload {
 interface UploadResponsePayload {
   message?: string;
   email_sent?: boolean;
+  email_error?: string;
   summary?: string | null;
   llm_note?: string | null;
   analytics?: AnalyticsPayload;
@@ -118,10 +120,8 @@ export default function Home() {
   const [status, setStatus] = useState<"idle" | "loading" | "success" | "warning" | "error">("idle");
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<UploadResponsePayload | null>(null);
-  const [backendStatus, setBackendStatus] = useState<"checking" | "ready" | "waking">("checking");
-  // Seconds spent waiting for a wake-on-demand boot (EC2 takes ~30-60s).
-  const [wakeSeconds, setWakeSeconds] = useState(0);
-  const wakeAttemptedRef = useRef(false);
+  const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
+  const [healthCheckId, setHealthCheckId] = useState(0);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
   const emailHelpId = useId();
@@ -129,80 +129,33 @@ export default function Home() {
   const regionTableCaptionId = useId();
   const trendTableCaptionId = useId();
 
-  const checkHealth = useCallback(async () => {
-    const apiUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(
-      /\/+$/,
-      ""
-    );
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch(`${apiUrl}/health`, {
-        method: "GET",
-        signal: controller.signal,
-        cache: "no-store",
-      });
-      if (res.ok) {
-        setBackendStatus("ready");
-        return true;
-      }
-      setBackendStatus("waking");
-      return false;
-    } catch {
-      setBackendStatus("waking");
-      return false;
-    } finally {
-      clearTimeout(timeoutId);
-    }
-  }, []);
-
-  // Wake-on-demand: ask the server-side /api/wake route to start the
-  // EC2 instance. Called at most once per page load; the Lambda itself
-  // also refuses to re-start an instance that is already pending/running.
-  // Returns true when a wake was issued or the backend was already up.
-  const wakeBackend = useCallback(async () => {
-    if (wakeAttemptedRef.current) return false;
-    wakeAttemptedRef.current = true;
-    try {
-      const res = await fetch("/api/wake", { method: "POST", cache: "no-store" });
-      if (res.status === 503) {
-        // Wake-on-demand is not configured on this deployment.
-        // Fall back to retrying /health on its own.
-        return false;
-      }
-      return res.ok;
-    } catch {
-      return false;
-    }
-  }, []);
-
   useEffect(() => {
-    let cancelled = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const startedAt = Date.now();
+    const controller = new AbortController();
+    const baseUrl = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000").replace(/\/+$/, "");
+    const poll = createBackendPoll(baseUrl, controller.signal);
+    let timer: ReturnType<typeof setTimeout>;
 
-    const poll = async () => {
-      if (cancelled) return;
-      const ok = await checkHealth();
-      if (ok || cancelled) return;
-      // First failure: try to wake the server, then poll fast (5s)
-      // for up to 120s while EC2 boots. After that, back off to 30s.
-      if (!wakeAttemptedRef.current) {
-        await wakeBackend();
+    async function check() {
+      try {
+        const { status, delay } = await poll();
+        if (controller.signal.aborted) return;
+        setBackendStatus(status);
+        if (delay) timer = setTimeout(check, delay);
+      } catch (error) {
+        if (!controller.signal.aborted) throw error;
       }
-      const elapsedSeconds = Math.floor((Date.now() - startedAt) / 1000);
-      setWakeSeconds(elapsedSeconds);
-      const delay = elapsedSeconds < 120 ? 5000 : 30000;
-      timer = setTimeout(poll, delay);
-    };
-
-    poll();
-
+    }
+    void check();
     return () => {
-      cancelled = true;
-      if (timer) clearTimeout(timer);
+      controller.abort();
+      clearTimeout(timer);
     };
-  }, [checkHealth, wakeBackend]);
+  }, [healthCheckId]);
+
+  const retryHealth = () => {
+    setBackendStatus("checking");
+    setHealthCheckId(previous => previous + 1);
+  };
 
   const onDrop = (acceptedFiles: File[]) => {
     if (acceptedFiles.length > 0) {
@@ -220,7 +173,14 @@ export default function Home() {
       "text/csv": [".csv"],
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": [".xlsx"],
     },
+    disabled: status === "loading",
     maxFiles: 1,
+    maxSize: 10 * 1024 * 1024,
+    onDropRejected: () => {
+      setFile(null);
+      setStatus("error");
+      setMessage("Select one CSV or XLSX file up to 10 MiB.");
+    },
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -245,23 +205,12 @@ export default function Home() {
       return;
     }
 
-    // Read file into memory BEFORE state changes trigger re-renders.
-    let fileBuffer: ArrayBuffer;
-    try {
-      fileBuffer = await file.arrayBuffer();
-    } catch {
-      setStatus("error");
-      setMessage("Failed to read the file. Please try selecting it again.");
-      return;
-    }
-
     setStatus("loading");
     setMessage("");
     setResult(null);
 
-    const fileBlob = new Blob([fileBuffer], { type: file.type });
     const formData = new FormData();
-    formData.append("file", fileBlob, file.name);
+    formData.append("file", file, file.name);
     formData.append("email", email.trim());
 
     try {
@@ -270,7 +219,8 @@ export default function Home() {
         body: formData,
       });
 
-      const data = (await response.json()) as UploadResponsePayload;
+      if ([502, 503, 504].includes(response.status)) retryHealth();
+      const data = await readUploadResponse(response) as UploadResponsePayload;
       if (!response.ok) {
         setStatus("error");
         setMessage(extractErrorMessage(data.detail ?? data.message));
@@ -281,10 +231,7 @@ export default function Home() {
       if (data.email_sent === false && data.analytics) {
         // Analytics succeeded but email delivery failed — warning, not success
         setStatus("warning");
-        setMessage(
-          "Analytics computed successfully, but the email could not be sent. " +
-          "Check your RESEND_API_KEY and SENDER_EMAIL configuration."
-        );
+        setMessage(`Analytics computed. ${data.email_error || "Email delivery could not be confirmed."}`);
       } else {
         setStatus("success");
         setMessage(
@@ -292,24 +239,25 @@ export default function Home() {
         );
       }
       setBackendStatus("ready");
-    } catch {
+    } catch (error) {
       setStatus("error");
-      setMessage("An unexpected error occurred. Ensure the server is running and reachable.");
+      if (error instanceof TypeError) {
+        retryHealth();
+        setMessage("The connection ended before delivery was confirmed. Check your inbox before resubmitting.");
+      } else {
+        setMessage(error instanceof Error ? error.message : "The upload could not be confirmed.");
+      }
     }
   };
 
   const handleDownloadReport = () => {
     if (!result) return;
-    const content =
-      result.report_html ||
-      `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Sales Insight Report</title></head><body><pre>${
-        result.summary || JSON.stringify(result.analytics, null, 2)
-      }</pre></body></html>`;
-    const blob = new Blob([content], { type: "text/html;charset=utf-8" });
+    const content = result.report_html || result.summary || JSON.stringify(result.analytics, null, 2);
+    const blob = new Blob([content], { type: result.report_html ? "text/html;charset=utf-8" : "text/plain;charset=utf-8" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = "sales-insight-report.html";
+    link.download = result.report_html ? "sales-insight-report.html" : "sales-insight-report.txt";
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -357,7 +305,7 @@ export default function Home() {
       </header>
 
       {/* Wake-on-demand notice */}
-      {backendStatus === "waking" && (
+      {(backendStatus === "waking" || backendStatus === "waiting") && (
         <div
           role="status"
           aria-live="polite"
@@ -365,12 +313,13 @@ export default function Home() {
         >
           <Clock className="w-4 h-4 shrink-0 text-amber-600" aria-hidden="true" />
           <span>
-            Backend is waking up — the server stays stopped when nobody is
-            using it, so the first visit takes about 60 seconds
-            {wakeSeconds > 0 ? ` (${wakeSeconds}s so far)` : ""}. You can
-            fill out the form while you wait; the server stops itself
-            after 20 minutes with no uploads.
+            {backendStatus === "waking"
+              ? "The backend is starting. You can fill out the form while it boots."
+              : "The backend is unavailable. Checking again in 30 seconds."}
           </span>
+          {backendStatus === "waiting" && (
+            <button type="button" onClick={retryHealth} className="underline">Check now</button>
+          )}
         </div>
       )}
       {backendStatus === "checking" && (
@@ -434,7 +383,7 @@ export default function Home() {
                     {isDragActive ? "Release to upload" : "Drop your file here"}
                   </p>
                   <p className="text-xs text-slate-500 mt-1">
-                    CSV or Excel (max 10 MB) &middot; click to browse
+                    CSV or XLSX &middot; up to 10 MiB, subject to the host’s upload limit
                   </p>
                 </>
               )}

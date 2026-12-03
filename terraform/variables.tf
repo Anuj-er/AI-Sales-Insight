@@ -39,7 +39,12 @@ variable "project_name" {
 }
 
 variable "idle_minutes" {
-  description = "Minutes with no POST /api/upload after which the EC2 instance stops itself (wake-on-demand idle timeout)"
+  description = "Optional whole minutes before idle stop on a new instance. Zero uses manual stop."
   type        = number
-  default     = 20
+  default     = 0
+
+  validation {
+    condition     = var.idle_minutes >= 0 && floor(var.idle_minutes) == var.idle_minutes
+    error_message = "idle_minutes must be a nonnegative integer."
+  }
 }

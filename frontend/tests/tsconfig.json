@@ -1,0 +1,8 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "module": "commonjs", "moduleResolution": "node",
+    "rootDir": "../src/app", "outDir": "../.next/test-build", "noEmit": false, "incremental": false
+  },
+  "include": ["../src/app/backend-status.ts", "../src/app/api/*/route.ts"]
+}

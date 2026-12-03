@@ -79,7 +79,7 @@ echo "Waiting for GET /health to return 200 OK..."
 for i in $(seq 1 24); do
   if [ -n "$DOMAIN_VAL" ]; then
     if curl -fsS --max-time 5 "$BACKEND_URL/health" >/dev/null 2>&1 || \
-       curl -fsSk --max-time 5 --resolve "$DOMAIN_VAL:443:$EIP" "$BACKEND_URL/health" >/dev/null 2>&1; then
+       curl -fsS --max-time 5 --resolve "$DOMAIN_VAL:443:$EIP" "$BACKEND_URL/health" >/dev/null 2>&1; then
       echo "Backend health check passed."
       break
     fi

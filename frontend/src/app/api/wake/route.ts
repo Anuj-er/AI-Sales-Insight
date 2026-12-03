@@ -40,26 +40,19 @@ export async function POST() {
       },
       body: JSON.stringify({}),
       signal: controller.signal,
+      redirect: "error",
       cache: "no-store",
     });
 
-    const contentType = response.headers.get("content-type") || "";
-    if (contentType.includes("application/json")) {
-      const payload = await response.json();
-      return NextResponse.json(payload, { status: response.status });
+    if (response.ok) {
+      const { status } = await response.json();
+      if (["starting", "pending", "running", "stopping"].includes(status)) {
+        return NextResponse.json({ status });
+      }
     }
-
-    const text = await response.text();
-    return NextResponse.json(
-      { status: "error", detail: text || `Wake service returned HTTP ${response.status}` },
-      { status: response.status }
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Wake request failed";
-    return NextResponse.json(
-      { status: "error", detail: `Unable to reach wake service: ${message}` },
-      { status: 502 }
-    );
+    return NextResponse.json({ status: "error", detail: "Wake service could not start the backend." }, { status: 502 });
+  } catch {
+    return NextResponse.json({ status: "error", detail: "Wake service is unavailable." }, { status: 502 });
   } finally {
     clearTimeout(timeoutId);
   }

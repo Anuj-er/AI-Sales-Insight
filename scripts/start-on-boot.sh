@@ -20,4 +20,5 @@ if [ ! -f "$REPO_DIR/.env" ]; then
 fi
 
 cd "$REPO_DIR"
-docker compose up -d --build backend caddy
+# deploy.sh builds the image. A normal wake only needs the existing services.
+docker compose up -d backend caddy

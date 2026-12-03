@@ -2,7 +2,7 @@
 # Runs once, on first boot of the EC2 instance (cloud-init user_data).
 # Installs Docker, then installs the wake-on-demand pieces so that every
 # later boot — including a boot after a wake-on-demand start — brings the
-# stack up with no SSH needed, and the instance stops itself when idle.
+# stack up with no SSH needed, and production uses manual stop.
 #
 # Terraform renders ${idle_minutes} into this file via templatefile().
 set -euo pipefail
@@ -10,7 +10,7 @@ set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 
 apt-get update -y
-apt-get install -y ca-certificates curl gnupg git awscli cron
+apt-get install -y ca-certificates curl gnupg git awscli
 
 install -m 0755 -d /etc/apt/keyrings
 curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
@@ -53,11 +53,11 @@ UNIT
 systemctl daemon-reload
 systemctl enable sales-insight.service
 
-# Wake-on-demand: stop the instance after ${idle_minutes} minutes idle.
-# The script only exists after the repo is cloned; the test -x guard
-# keeps cron quiet until then.
-mkdir -p /var/log
-touch /var/log/idle-stop.log
-chown ubuntu:ubuntu /var/log/idle-stop.log
-( crontab -u ubuntu -l 2>/dev/null || true; echo "*/5 * * * * IDLE_MINUTES=${idle_minutes} test -x /home/ubuntu/AI-Sales-Insight/scripts/idle-stop.sh && /home/ubuntu/AI-Sales-Insight/scripts/idle-stop.sh >> /var/log/idle-stop.log 2>&1" ) | crontab -u ubuntu -
-systemctl enable --now cron
+# Manual stop by default. Provision the optional scheduler only when requested.
+if [ "${idle_minutes}" -gt 0 ]; then
+  apt-get install -y cron
+  touch /var/log/idle-stop.log
+  chown ubuntu:ubuntu /var/log/idle-stop.log
+  ( crontab -u ubuntu -l 2>/dev/null || true; echo "*/5 * * * * test -x /home/ubuntu/AI-Sales-Insight/scripts/idle-stop.sh && IDLE_MINUTES=${idle_minutes} /home/ubuntu/AI-Sales-Insight/scripts/idle-stop.sh >> /var/log/idle-stop.log 2>&1" ) | crontab -u ubuntu -
+  systemctl enable --now cron
+fi

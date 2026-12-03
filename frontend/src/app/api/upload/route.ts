@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -25,9 +26,22 @@ export async function POST(request: NextRequest) {
   }
 
   let incomingFormData: FormData;
+  let oversized = false;
   try {
-    incomingFormData = await request.formData();
+    let bytesRead = 0;
+    const stream = request.body?.pipeThrough(new TransformStream({
+      transform(chunk, controller) {
+        bytesRead += chunk.byteLength;
+        if (bytesRead > MAX_FILE_SIZE_BYTES + 65536) {
+          oversized = true;
+          throw new Error("Upload exceeds multipart limit");
+        }
+        controller.enqueue(chunk);
+      },
+    }));
+    incomingFormData = await new Response(stream, { headers: request.headers }).formData();
   } catch {
+    if (oversized) return NextResponse.json({ detail: "File exceeds the 10 MiB upload limit." }, { status: 413 });
     return NextResponse.json(
       { detail: "Invalid multipart form data payload." },
       { status: 400 }
@@ -66,12 +80,17 @@ export async function POST(request: NextRequest) {
   forwardFormData.append("file", file, file.name);
   forwardFormData.append("email", email.trim());
 
+  const headers: Record<string, string> = { "X-API-Key": apiKey };
+  const visitor = request.headers.get("x-vercel-forwarded-for")?.trim();
+  if (process.env.VERCEL === "1" && visitor && isIP(visitor)) {
+    headers["X-Sales-Client-IP"] = visitor;
+  }
+
   try {
     const backendResponse = await fetch(`${backendBaseUrl}/api/upload`, {
       method: "POST",
-      headers: {
-        "X-API-Key": apiKey,
-      },
+      headers,
+      redirect: "error",
       body: forwardFormData,
     });
 
@@ -81,16 +100,11 @@ export async function POST(request: NextRequest) {
       return NextResponse.json(payload, { status: backendResponse.status });
     }
 
-    const text = await backendResponse.text();
     return NextResponse.json(
-      { detail: text || `Backend returned HTTP ${backendResponse.status}` },
-      { status: backendResponse.status }
+      { detail: `The backend returned HTTP ${backendResponse.status}.` },
+      { status: backendResponse.ok ? 502 : backendResponse.status }
     );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Backend request failed";
-    return NextResponse.json(
-      { detail: `Unable to reach backend service: ${message}` },
-      { status: 502 }
-    );
+  } catch {
+    return NextResponse.json({ detail: "The backend could not confirm the upload." }, { status: 502 });
   }
 }

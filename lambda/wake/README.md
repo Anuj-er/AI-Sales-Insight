@@ -67,7 +67,7 @@ aws lambda add-permission --function-name sales-insight-wake \
 - `WAKE_SECRET` = the same long random string from step 2
 
 If `WAKE_URL` is not set on Vercel, the site behaves as before: the
-frontend shows the backend as waking and retries `/health` every 30s,
+frontend shows the backend as unavailable and retries `/health` every 30s,
 but no EC2 start is issued.
 
 ## Updating

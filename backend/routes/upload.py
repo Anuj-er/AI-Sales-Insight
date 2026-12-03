@@ -20,40 +20,6 @@ from services.llm_service import LLMServiceError, generate_sales_summary
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["Sales Analysis"])
 
-_CHUNK_SIZE = 64 * 1024  # 64 KB
-
-
-async def _read_upload_bounded(request: Request, file: UploadFile) -> bytes:
-    """Enforce the 10 MB limit before loading the upload payload into memory."""
-    validate_file_extension(file.filename)
-
-    content_length_hdr = request.headers.get("content-length")
-    if content_length_hdr:
-        try:
-            content_length = int(content_length_hdr)
-            # Allow modest multipart boundary + form field overhead
-            if content_length > MAX_FILE_SIZE_BYTES + (64 * 1024):
-                raise FileTooLargeError("File exceeds the maximum allowed size of 10 MB.")
-        except ValueError:
-            pass
-
-    if getattr(file, "size", None) is not None and file.size > MAX_FILE_SIZE_BYTES:
-        raise FileTooLargeError("File exceeds the maximum allowed size of 10 MB.")
-
-    chunks: list[bytes] = []
-    total_bytes = 0
-    while True:
-        chunk = await file.read(_CHUNK_SIZE)
-        if not chunk:
-            break
-        total_bytes += len(chunk)
-        if total_bytes > MAX_FILE_SIZE_BYTES:
-            raise FileTooLargeError("File exceeds the maximum allowed size of 10 MB.")
-        chunks.append(chunk)
-
-    return b"".join(chunks)
-
-
 @router.post("/upload")
 @limiter.limit("5/hour")
 async def upload_sales_data(
@@ -65,9 +31,12 @@ async def upload_sales_data(
     recipient = str(email)
 
     try:
-        content = await _read_upload_bounded(request, file)
-        df = load_dataframe(content, filename=file.filename)
-        aggregates = compute_aggregates(df)
+        validate_file_extension(file.filename)
+        if file.size is not None and file.size > MAX_FILE_SIZE_BYTES:
+            raise FileTooLargeError("File exceeds the maximum allowed size of 10 MiB.")
+        content = await file.read(MAX_FILE_SIZE_BYTES + 1)
+        df = await asyncio.to_thread(load_dataframe, content, filename=file.filename)
+        aggregates = await asyncio.to_thread(compute_aggregates, df)
     except AnalyticsError as exc:
         logger.warning(
             "upload_validation_failed",
@@ -82,11 +51,8 @@ async def upload_sales_data(
         # Run it in a thread pool so the async event loop stays unblocked.
         summary = await asyncio.to_thread(generate_sales_summary, df, aggregates=aggregates)
     except LLMServiceError as exc:
-        logger.error("upload_llm_failed", extra={"error": str(exc)})
-        llm_note = (
-            "AI narrative generation is currently unavailable. "
-            "Full computed sales metrics and breakdown tables are included below."
-        )
+        logger.warning("Narrative unavailable: %s", exc)
+        llm_note = f"{exc.public_note} The computed sales tables are included."
 
     report_html = build_report_html(
         aggregates=aggregates,
@@ -107,8 +73,9 @@ async def upload_sales_data(
 
     if not email_sent:
         return {
-            "message": f"Summary generated successfully, but failed to send email. Reason: {email_error}",
+            "message": f"Analytics computed. {email_error}",
             "email_sent": False,
+            "email_error": email_error,
             "summary": summary,
             "llm_note": llm_note,
             "analytics": aggregates,

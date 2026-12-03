@@ -10,7 +10,7 @@ The Sales Insight Automator uses a decoupled, containerized architecture separat
 - **Styling:** Tailwind CSS v4
 - **Role:** Single-page upload form and computed executive analytics dashboard (totals, top 5 products/categories, top 5 regions, monthly trend, and HTML report download).
 - **Server-Side API Proxy:** `frontend/src/app/api/upload/route.ts` receives multipart form uploads from the browser, attaches the secret `X-API-Key` header server-side from `API_KEY`, and forwards requests to the FastAPI backend so the API key is never exposed in client-side JavaScript.
-- **Health Check:** Calls `GET /health` on load and displays a non-blocking wake-up notice (retrying every 30s) if the backend is starting up.
+- **Health Check:** Calls `GET /health` on load and requests a wake when needed. Polling uses five-second intervals during a confirmed boot and 30-second intervals while waiting.
 
 ### 2. Backend (FastAPI)
 - **Framework:** FastAPI (Python 3.11)
@@ -19,7 +19,7 @@ The Sales Insight Automator uses a decoupled, containerized architecture separat
 
 ### 3. AI Middleware (Groq)
 - **Provider:** Groq Cloud
-- **Model:** `llama-3.1-8b-instant`
+- **Model:** `GROQ_MODEL` (default `openai/gpt-oss-20b`)
 - **Role:** Consumes full-dataset aggregates and a small row preview from `analytics.py` (`backend/services/llm_service.py`) with exponential backoff retries. Raises `LLMServiceError` on failure; when invoked via `POST /api/upload`, the API falls back to sending the computed HTML tables with an availability note instead of failing the report.
 
 ### 4. Email Dispatch Service

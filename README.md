@@ -2,15 +2,15 @@
 
 A containerized sales analytics and reporting application with a Next.js upload dashboard, FastAPI processing backend, Groq narrative generation, Resend HTML email delivery, and a sandboxed local stdio MCP server.
 
-**Stack:** Next.js 16 (React 19, TypeScript, Tailwind CSS v4) | FastAPI (Python 3.11, pandas, openpyxl, slowapi) | Groq (`llama-3.1-8b-instant`) | Resend HTTP API | FastMCP (`stdio`) | Docker Compose | Caddy | Terraform (AWS EC2)
+**Stack:** Next.js 16 (React 19, TypeScript, Tailwind CSS v4) | FastAPI (Python 3.11, pandas, openpyxl, slowapi) | Groq (`openai/gpt-oss-20b`) | Resend HTTP API | FastMCP (`stdio`) | Docker Compose | Caddy | Terraform (AWS EC2)
 
 ---
 
 ## Features
 
-- **Validated Spreadsheet Ingestion:** Accepts `.csv` and `.xlsx` uploads up to 10 MB and 100,000 rows (`backend/services/analytics.py`). Rejects empty files, invalid extensions, and duplicate column headers with HTTP `400`/`413`.
-- **Full-Dataset Analytics:** Auto-detects revenue, units, unit price, date, and categorical columns case-insensitively with synonym matching and unit-column safeguards. Computes total revenue and units, non-null mean/median revenue, categorical group-bys (capped at top 50 + `Other` bucket), monthly (MoM %) and weekly trends, top/bottom 5 revenue rows, and IQR outliers.
-- **Resilient AI Executive Summaries:** Prompts Groq (`llama-3.1-8b-instant`) using full-dataset aggregates and a sample preview (`backend/services/llm_service.py`) with exponential backoff retries. If Groq is unconfigured or unavailable, the API falls back to returning and emailing computed tables with an availability note instead of failing or emailing error text.
+- **Validated Spreadsheet Ingestion:** Accepts `.csv` and `.xlsx` uploads up to 10 MiB and 100,000 rows (`backend/services/analytics.py`). XLSX workbooks are limited to 64 MiB expanded and 2 million cells in the first worksheet’s rectangular range. The Vercel proxy also has a platform request limit, normally 4.5 MB including multipart overhead.
+- **Full-Dataset Analytics:** Auto-detects revenue, units, unit price, date, and categorical columns case-insensitively with synonym matching and unit-column safeguards. Computes total revenue and units, non-null mean/median revenue, categorical group-bys (capped at top 50 + `Other` bucket), monthly (MoM %) and weekly trends, top/bottom 5 revenue rows, and outliers. The API counts all outliers and includes up to 50 examples. Rankings use units when only a quantity column is available. Dates with UTC offsets are grouped in UTC. MoM requires consecutive calendar months.
+- **Resilient AI Executive Summaries:** Prompts Groq (`openai/gpt-oss-20b`) using full-dataset totals, selected breakdowns, up to 24 observed months and a preview of up to 15 rows (`backend/services/llm_service.py`) within a 16,000-character context budget. Transient requests are retried with backoff. If Groq is unconfigured or unavailable, the API falls back to returning and emailing computed tables with an availability note instead of failing or emailing error text.
 - **Formatted HTML Email & Browser Report:** Builds a self-contained HTML report (`backend/services/email_service.py`) and dispatches it via Resend with retries on `429`/`5xx`. The web UI displays KPI cards, product/region rankings, monthly trend tables, an amber warning state if analytics succeed while email fails, and a client-side `Download Report` button.
 - **Local Stdio MCP Server:** Exposes analytics, trends, top performers, and report emailing over local `stdio` (`backend/mcp_server.py`) while enforcing a `SALES_DATA_DIR` path sandbox.
 - **Security Controls:** Server-side `X-API-Key` injection in the Next.js `/api/upload` proxy route (`frontend/src/app/api/upload/route.ts`), startup failure when backend `API_KEY` is unset, `EmailStr` recipient validation, and `5/hour` per-IP rate limiting.
@@ -44,7 +44,7 @@ A containerized sales analytics and reporting application with a Next.js upload 
                                           +------------+   +-------------+
 ```
 
-The FastAPI upload route (`backend/routes/upload.py`) offloads synchronous Groq and Resend calls via `asyncio.to_thread` so the event loop remains non-blocking. Both the HTTP API and the local MCP server share the same parsing, validation, analytics, LLM, and HTML email modules.
+The FastAPI upload route (`backend/routes/upload.py`) offloads spreadsheet parsing, aggregation, and synchronous Groq and Resend calls via `asyncio.to_thread` so the event loop remains non-blocking. Both the HTTP API and the local MCP server share the same parsing, validation, analytics, LLM, and HTML email modules.
 
 ---
 
@@ -127,9 +127,10 @@ See [.env.example](.env.example) for a template. Never commit `.env`.
 | Variable | Required | Default | Scope | Description |
 | --- | --- | --- | --- | --- |
 | `API_KEY` | Yes | None | Backend, Next.js server route | Shared secret sent in `X-API-Key`. Backend refuses startup if unset. |
-| `GROQ_API_KEY` | Recommended | None | Backend, Local MCP | Groq API key for `llama-3.1-8b-instant`. Missing key triggers table-only fallback. |
+| `GROQ_API_KEY` | Recommended | None | Backend, Local MCP | Groq API key. Missing credentials trigger the table-only fallback. |
+| `GROQ_MODEL` | Optional | `openai/gpt-oss-20b` | Backend, Local MCP | Model available to the configured Groq project. |
 | `RESEND_API_KEY` | Recommended | None | Backend, Local MCP | Resend HTTP API key for sending HTML email reports. |
-| `SENDER_EMAIL` | Optional | `onboarding@resend.dev` | Backend, Local MCP | Sender address accepted by Resend. |
+| `SENDER_EMAIL` | Optional | `onboarding@resend.dev` | Backend, Local MCP | The default test sender only permits delivery to the Resend account owner. For other recipients, use a sender on a verified domain. |
 | `ALLOWED_ORIGINS` | Optional | `http://localhost:3000,http://localhost:3001,https://ai-sales-in.vercel.app` | Backend | Comma-separated CORS allowed origins. |
 | `DOMAIN` | Optional | `:80` (via Compose) | Caddy reverse proxy | Bare hostname for auto-HTTPS via ACME (for example `sales-api.anujer.tech`); when empty or unset, Caddy serves plain HTTP on `:80`. |
 | `PORT` | Optional | `8000` | Backend | FastAPI Uvicorn listening port. |
@@ -254,23 +255,15 @@ All file-accepting tools resolve symlinks and reject paths outside `SALES_DATA_D
 python -m py_compile backend/main.py backend/mcp_server.py backend/routes/upload.py backend/services/analytics.py backend/services/llm_service.py backend/services/email_service.py
 flake8 backend --count --select=E9,F63,F7,F82 --show-source --statistics
 
-# Backend test suite (28 tests)
-pytest backend/tests -v
-# Wake Lambda tests (6 tests, no AWS calls — the EC2 client is faked)
-python -m pytest lambda/wake/tests -v
+# Backend, local MCP, and wake tests (providers and EC2 are mocked)
+python -m pytest backend/tests lambda/wake/tests -v
 
-# Frontend lint & production build
+# Frontend upload and polling tests, lint, and production build
 cd frontend
+npm test
 npm run lint
 npm run build
 ```
-
-What the 28 pytest tests cover:
-
-- `backend/tests/test_analytics.py` (8 tests): Exact aggregates on `upload.csv` (`revenue: 1273400.0`, `units: 1110`), case-insensitive synonym matching, IQR outlier detection, invalid/empty file errors, `100,000`-row limit enforcement, duplicate column rejection (`400`), `NaN` exclusion from mean/median, and preventing `Total_Units` from matching revenue synonyms.
-- `backend/tests/test_api.py` (10 tests): Startup failure when `API_KEY` is missing, `GET /health`, `X-API-Key` auth enforcement, `400`/`413`/`422` validation responses, successful mocked upload flow, and LLM failure fallback (still sends HTML tables with fallback note).
-- `backend/tests/test_llm_and_email.py` (4 tests): Groq missing-key error, Groq retry exhaustion, Resend `503` retry backoff recovery, and HTML report table/fallback rendering.
-- `backend/tests/test_mcp_server.py` (6 tests): `analyze_sales_file` without emailing, `get_top_performers` and `get_sales_trends`, invalid path/extension rejection, `SALES_DATA_DIR` path sandbox enforcement, FastMCP tool/resource/prompt registration, and error handling for non-groupable columns.
 
 ---
 
@@ -284,7 +277,7 @@ Infrastructure definitions live in [terraform/main.tf](terraform/main.tf), [terr
 
 - **Compute & OS:** Single Ubuntu 24.04 EC2 instance (`t3.micro` default; `-var="instance_type=t2.micro"` optional) with 8 GB `gp3` root EBS volume, IMDSv2 required, and an Elastic IP.
 - **Security Group:** Port `22` (restricted to `var.my_ip`), port `80`, and port `443`. Port `8000` is **not** exposed publicly — all external traffic goes through Caddy on ports `80`/`443`.
-- **Estimated AWS Cost:** `t3.micro` (~`$7.60/month`) + 8 GB `gp3` (~`$0.65/month`) is approximately `~$8.25/month` (`t2.micro` qualifies for `$0/month` during the 12-month AWS Free Tier if eligible).
+- **Cost:** EC2 compute accrues while the instance runs. The EBS volume and allocated public IPv4 address can still incur charges while it is stopped. [AWS public IPv4 pricing](https://aws.amazon.com/vpc/pricing/)
 
 ### Provision & Deploy Commands
 
@@ -323,59 +316,15 @@ To migrate or tear down:
 ./scripts/destroy.sh -var="my_ip=$(curl -s https://checkip.amazonaws.com)/32"
 ```
 
-### Wake-on-Demand (recommended for a low-traffic site)
+### Wake-on-demand
 
-Instead of leaving the EC2 instance running 24/7 (~$8.25/month), the
-instance stays **stopped** and wakes only when someone visits the site,
-then stops itself after 20 minutes with no uploads. The bill is then
-about $0.65/month for the 8 GB disk, plus ~$0.011 for each hour the
-server is actually on — a 10-minute visit costs about $0.002. The
-Lambda that does the waking is in AWS Lambda's free tier (1M
-requests/month free).
+The frontend checks the backend’s `/health` endpoint on page load. When the backend is unavailable, the server-side `POST /api/wake` route calls Lambda. Lambda starts EC2 only from the stopped state. On boot, systemd starts the existing backend and Caddy services. The production instance stays running until it is stopped manually.
 
-How it works:
+After Lambda confirms a start, the browser checks health every five seconds for up to two minutes. A failed wake or an instance still stopping can be retried every 30 seconds during that window. Afterward the page checks health every 30 seconds, and **Check now** starts another wake attempt. Upload is enabled when the backend reports healthy. A failed upload is never automatically resubmitted.
 
-```text
-Visitor -> Vercel frontend -> GET /health fails (EC2 stopped)
-       -> POST /api/wake (Vercel server route, secret is server-side only)
-       -> Lambda Function URL (checks x-wake-secret, then StartInstances
-          only if the instance is stopped; pending/running = no-op)
-       -> EC2 boots -> systemd sales-insight.service runs
-          scripts/start-on-boot.sh -> docker compose up -d backend caddy
-       -> frontend polls GET /health every 5s for up to 120s, shows
-          "Backend is waking up — about 60 seconds", upload is disabled
-          until /health is ready
-       -> after 20 minutes with no POST /api/upload, cron runs
-          scripts/idle-stop.sh every 5 minutes and the instance stops
-          itself with shutdown -h now
-```
+The wake route uses the server-side `WAKE_URL` and `WAKE_SECRET` settings. Without them, the page continues checking health. See the [Lambda setup guide](lambda/wake/README.md).
 
-Setup (after the EC2 steps above — nothing here creates AWS resources
-automatically):
-
-1. Deploy the Lambda by hand: see [lambda/wake/README.md](lambda/wake/README.md)
-   for the IAM role, function, Function URL, and env vars. The Lambda
-   can only `StartInstances` / `DescribeInstances` on that one instance.
-2. Set these Vercel environment variables (server-side only, never
-   `NEXT_PUBLIC_*`, never in git):
-   - `WAKE_URL` — the Lambda Function URL
-   - `WAKE_SECRET` — the same long random string set on the Lambda
-3. No code change is needed on the EC2 side for wake-on-demand:
-   `terraform/user_data.sh` installs the systemd service and the
-   idle-stop cron on first boot, and `terraform/main.tf` passes
-   `var.idle_minutes` (default 20) into it. Redeploy with
-   `terraform apply` if you change `idle_minutes`.
-
-If `WAKE_URL` is not set on Vercel, wake-on-demand is off: the frontend
-shows the backend as waking and retries `/health` every 30s, but no EC2
-start is issued. If a user takes longer than 20 minutes to fill out the
-form after waking, the server may stop before they submit — the submit
-button will show the wake message again and they can retry after it
-wakes.
-
-Manual stop / start: AWS Console → EC2 → Instance state → Stop / Start,
-or `aws ec2 stop-instances --instance-ids <id>`. Starting from the
-console also boots Docker automatically via the systemd service above.
+New instances default to manual stop. A positive `idle_minutes` explicitly enables the optional scheduler on first boot. Review the Terraform plan before applying this template to an existing instance because `user_data_replace_on_change` is enabled.
 
 ---
 

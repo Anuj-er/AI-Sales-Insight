@@ -9,6 +9,7 @@ from slowapi.errors import RateLimitExceeded
 
 from limiter import limiter
 from middleware.auth import validate_api_key_configured
+from middleware.upload_limit import UploadBodyLimit
 from routes import upload
 
 
@@ -45,6 +46,8 @@ app = FastAPI(
 
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+
+app.add_middleware(UploadBodyLimit)
 
 # CORS configuration
 allowed_origins = [

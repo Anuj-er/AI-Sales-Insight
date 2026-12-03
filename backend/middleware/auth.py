@@ -26,7 +26,7 @@ def get_api_key(api_key_header_val: str | None = Security(api_key_header)) -> st
             detail="Server API_KEY is not configured.",
         )
 
-    if api_key_header_val and hmac.compare_digest(api_key_header_val, expected_api_key):
+    if api_key_header_val and hmac.compare_digest(api_key_header_val.encode(), expected_api_key.encode()):
         return api_key_header_val
 
     raise HTTPException(

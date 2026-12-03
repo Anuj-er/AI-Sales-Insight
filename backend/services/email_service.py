@@ -5,6 +5,8 @@ import html
 import logging
 import os
 import time
+from html.parser import HTMLParser
+from uuid import uuid4
 from typing import Any
 
 import httpx
@@ -13,6 +15,28 @@ import markdown
 logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
+class _NarrativeHTML(HTMLParser):
+    """Keep report formatting, discarding attributes and active/remote content."""
+
+    tags = {"p", "br", "h1", "h2", "h3", "h4", "ul", "ol", "li", "strong", "em",
+            "blockquote", "pre", "code", "table", "thead", "tbody", "tr", "td", "th", "hr"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.tags:
+            self.parts.append(f"<{tag}>")
+
+    def handle_endtag(self, tag):
+        if tag in self.tags and tag not in {"br", "hr"}:
+            self.parts.append(f"</{tag}>")
+
+    def handle_data(self, data):
+        self.parts.append(html.escape(data))
 
 
 def _fmt_currency(value: Any) -> str:
@@ -190,13 +214,14 @@ def build_report_html(
             table_blocks.append(_render_group_table(f"Top Performers by {col_name}", entries))
 
         cols = aggregates.get("columns", [])
+        rank_metric = "Units" if totals.get("revenue") is None else "Revenue"
         if aggregates.get("top_5_by_revenue"):
             table_blocks.append(
-                _render_records_table("Top 5 Records by Revenue", aggregates["top_5_by_revenue"], cols)
+                _render_records_table(f"Top 5 Records by {rank_metric}", aggregates["top_5_by_revenue"], cols)
             )
         if aggregates.get("bottom_5_by_revenue"):
             table_blocks.append(
-                _render_records_table("Bottom 5 Records by Revenue", aggregates["bottom_5_by_revenue"], cols)
+                _render_records_table(f"Bottom 5 Records by {rank_metric}", aggregates["bottom_5_by_revenue"], cols)
             )
 
         outliers = aggregates.get("outliers", {})
@@ -204,7 +229,7 @@ def build_report_html(
         if outlier_recs:
             table_blocks.append(
                 _render_records_table(
-                    f"Detected Outliers ({len(outlier_recs)} via {outliers.get('method', 'IQR')})",
+                    f"Detected Outliers ({outliers.get('count', len(outlier_recs))} via {outliers.get('method', 'IQR')})",
                     outlier_recs,
                     cols,
                 )
@@ -219,7 +244,10 @@ def build_report_html(
         tables_section = "".join(table_blocks)
 
     if summary and summary.strip():
-        html_body = markdown.markdown(summary, extensions=["tables", "fenced_code"])
+        narrative = _NarrativeHTML()
+        narrative.feed(markdown.markdown(summary, extensions=["tables", "fenced_code"]))
+        narrative.close()
+        html_body = "".join(narrative.parts)
         narrative_section = f"""
         <h2 style="color:#0f172a;font-size:16px;font-weight:700;margin:0 0 12px;border-left:3px solid #10b981;padding-left:10px;">Executive AI Narrative</h2>
         <div class="email-body" style="font-size:14px;line-height:1.7;color:#334155;margin-bottom:24px;">{html_body}</div>
@@ -289,6 +317,31 @@ def build_report_html(
 </html>"""
 
 
+def _delivery_error(response: httpx.Response) -> str:
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    name = payload.get("name")
+    message = str(payload.get("message", "")).lower()
+    status = response.status_code
+    if status == 403 and "only send testing emails" in message:
+        return "The configured Resend test sender can only email the account owner."
+    if status == 403 and "domain" in message and "verif" in message:
+        return "Resend requires a verified sender domain."
+    if name == "email_above_quota":
+        return "The email provider's sending quota has been reached."
+    if status in (401, 403):
+        return "Resend denied permission to send this email."
+    if status == 429:
+        return "Resend is rate-limiting requests. Please try again later."
+    if status >= 500:
+        return "The email provider is temporarily unavailable."
+    return "The email provider rejected this report."
+
+
 def send_summary_email(
     to_email: str,
     summary: str | None = None,
@@ -303,7 +356,7 @@ def send_summary_email(
     api_key = os.getenv("RESEND_API_KEY", "").strip()
     if not api_key:
         logger.warning("resend_api_key_missing")
-        return False, "RESEND_API_KEY environment variable is not set."
+        return False, "Email delivery is not configured."
 
     styled_html = report_html or build_report_html(
         aggregates=aggregates,
@@ -312,46 +365,35 @@ def send_summary_email(
     )
     sender_email = os.getenv("SENDER_EMAIL", "onboarding@resend.dev").strip() or "onboarding@resend.dev"
 
-    last_error = "Unknown Resend delivery error"
+    headers = {"Authorization": f"Bearer {api_key}", "Idempotency-Key": str(uuid4())}
+    last_error = "The email provider could not confirm delivery."
     for attempt in range(1, max_retries + 1):
         try:
             response = httpx.post(
                 "https://api.resend.com/emails",
-                headers={"Authorization": f"Bearer {api_key}"},
+                headers=headers,
                 json={
                     "from": f"Sales Insight Automator <{sender_email}>",
                     "to": [to_email],
                     "subject": "Sales Insight Automator - Executive Sales Report",
                     "html": styled_html,
                 },
-                timeout=30,
+                timeout=10,
             )
             if response.status_code in (200, 201):
                 logger.info("email_sent", extra={"attempt": attempt})
                 return True, None
 
-            try:
-                error = response.json().get("message", response.text)
-            except Exception:
-                error = response.text
-
-            last_error = error or f"HTTP {response.status_code}"
-            logger.warning(
-                "resend_api_error",
-                extra={"attempt": attempt, "status_code": response.status_code, "error": last_error},
-            )
+            last_error = _delivery_error(response)
+            logger.warning("Resend HTTP %d on attempt %d: %s", response.status_code, attempt, last_error)
             if response.status_code not in _RETRYABLE_STATUS_CODES:
                 return False, last_error
-        except (httpx.RequestError, httpx.TimeoutException) as exc:
-            last_error = str(exc)
-            logger.warning(
-                "resend_request_exception",
-                extra={"attempt": attempt, "error": last_error},
-            )
+        except httpx.RequestError:
+            last_error = "The email provider could not confirm delivery."
+            logger.warning("Resend connection failed on attempt %d", attempt)
         except Exception as exc:
-            last_error = str(exc)
-            logger.exception("resend_unexpected_exception")
-            return False, last_error
+            logger.error("Unexpected email request failure: %s", type(exc).__name__)
+            return False, "The email provider could not confirm delivery."
 
         if attempt < max_retries:
             time.sleep(base_delay * (2 ** (attempt - 1)))

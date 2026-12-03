@@ -18,6 +18,7 @@ it is pending/running return immediately without a new StartInstances
 call, so spamming the endpoint cannot restart or bill extra compute.
 """
 
+import hmac
 import json
 import logging
 import os
@@ -46,7 +47,7 @@ def _unauthorized_headers(event):
     headers = event.get("headers") or {}
     lowered = {str(k).lower(): v for k, v in headers.items()}
     presented = str(lowered.get("x-wake-secret", "")).strip()
-    return presented != secret
+    return not hmac.compare_digest(presented.encode(), secret.encode())
 
 
 def _response(status_code, payload):
@@ -106,6 +107,6 @@ def handler(event, context=None):
             200,
             {"status": "starting", "instance_id": instance_id, "public_ip": public_ip},
         )
-    except Exception as exc:  # boto3 ClientError and friends
-        logger.exception("wake_failed instance_id=%s", instance_id)
-        return _response(500, {"status": "error", "detail": str(exc)})
+    except Exception as exc:  # boto3 ClientError and transport errors
+        logger.error("wake_failed type=%s", type(exc).__name__)
+        return _response(500, {"status": "error", "detail": "The wake request could not be completed."})

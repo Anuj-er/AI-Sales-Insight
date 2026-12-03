@@ -3,12 +3,15 @@ from __future__ import annotations
 import io
 import math
 import re
+from zipfile import ZipFile
 from pathlib import Path
 from typing import Any, Union
 
 import pandas as pd
 
 MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024  # 10 MB
+MAX_XLSX_EXPANDED_BYTES = 64 * 1024 * 1024
+MAX_WORKSHEET_CELLS = 2_000_000
 MAX_ROWS = 100_000
 ALLOWED_EXTENSIONS = (".csv", ".xlsx")
 
@@ -150,14 +153,12 @@ def _to_numeric_series(series: "pd.Series | pd.DataFrame") -> pd.Series:
         raise InvalidFileTypeError(
             "Duplicate column name detected; cannot convert to numeric series."
         )
-    if pd.api.types.is_numeric_dtype(series):
-        return pd.to_numeric(series, errors="coerce")
-    cleaned = (
-        series.astype(str)
-        .str.strip()
-        .str.replace(r"[$€£₹,]", "", regex=True)
-    )
-    return pd.to_numeric(cleaned, errors="coerce")
+    if not pd.api.types.is_numeric_dtype(series):
+        series = series.astype(str).str.strip().str.replace(r"[$€£₹,]", "", regex=True)
+    numeric = pd.to_numeric(series, errors="coerce")
+    if numeric.isin([math.inf, -math.inf]).any():
+        raise InvalidFileTypeError("Sales metrics must contain finite numbers.")
+    return numeric
 
 
 def _is_mostly_numeric(series: pd.Series) -> bool:
@@ -169,14 +170,10 @@ def _is_mostly_numeric(series: pd.Series) -> bool:
 
 
 def _parse_datetime_series(series: pd.Series) -> pd.Series:
-    if pd.api.types.is_datetime64_any_dtype(series):
-        return series
     if pd.api.types.is_numeric_dtype(series):
         return pd.Series(pd.NaT, index=series.index, dtype="datetime64[ns]")
-    try:
-        return pd.to_datetime(series, errors="coerce", format="mixed")
-    except (TypeError, ValueError):
-        return pd.to_datetime(series, errors="coerce")
+    # UTC gives timestamps with differing offsets one consistent reporting period.
+    return pd.to_datetime(series, errors="coerce", format="mixed", utc=True).dt.tz_localize(None)
 
 
 def _is_mostly_datetime(series: pd.Series) -> bool:
@@ -261,44 +258,55 @@ def load_dataframe(
     try:
         buffer = io.BytesIO(raw_bytes)
         if ext == ".csv":
-            df = pd.read_csv(buffer)
+            header = pd.read_csv(buffer, header=None, nrows=1, dtype=str, keep_default_na=False)
+            buffer.seek(0)
+            chunks = []
+            row_count = 0
+            with pd.read_csv(buffer, chunksize=max_rows + 1) as reader:
+                for chunk in reader:
+                    if not isinstance(chunk.index, pd.RangeIndex):
+                        raise InvalidFileTypeError("A CSV row contains more fields than the header.")
+                    chunk = chunk.dropna(how="all")
+                    row_count += len(chunk)
+                    if row_count > max_rows:
+                        raise RowLimitExceededError(f"Dataset exceeds the limit of {max_rows:,} rows.")
+                    chunks.append(chunk)
+            df = chunks[0] if len(chunks) == 1 else pd.concat(chunks, ignore_index=True)
         else:
-            df = pd.read_excel(buffer, engine="openpyxl")
+            with ZipFile(buffer) as archive:
+                if sum(entry.file_size for entry in archive.infolist()) > MAX_XLSX_EXPANDED_BYTES:
+                    raise FileTooLargeError("Expanded workbook exceeds the 64 MiB limit.")
+            with pd.ExcelFile(buffer, engine="openpyxl") as workbook:
+                # Bound the rectangular allocation pandas makes for a sparse sheet.
+                sheet = workbook.book.worksheets[0]
+                sheet.reset_dimensions()
+                width = 0
+                data_rows = 0
+                for row_number, row in enumerate(sheet.values, start=1):
+                    width = max(width, len(row), 1)
+                    if row_number * width > MAX_WORKSHEET_CELLS:
+                        raise FileTooLargeError("Worksheet exceeds the 2 million cell limit.")
+                    if row_number > 1 and any(value is not None for value in row):
+                        data_rows += 1
+                        if data_rows > max_rows:
+                            raise RowLimitExceededError(f"Dataset exceeds the limit of {max_rows:,} rows.")
+                header = workbook.parse(header=None, nrows=1, dtype=str, keep_default_na=False)
+                df = workbook.parse().dropna(how="all")
+    except AnalyticsError:
+        raise
     except pd.errors.EmptyDataError as exc:
         raise EmptyDatasetError("The uploaded file is empty.") from exc
     except Exception as exc:
-        raise InvalidFileTypeError(f"Unable to parse {ext} file: {exc}") from exc
+        raise InvalidFileTypeError(f"Unable to parse {ext} file.") from exc
 
-    # Drop completely empty rows and clean column names
-    df.columns = [str(col).strip() for col in df.columns]
-    df = df.dropna(how="all")
-
-    if df.empty or len(df.columns) == 0:
+    if df.empty or header.empty:
         raise EmptyDatasetError("The uploaded file is empty.")
 
-    # Reject files with duplicate column names.
-    # Pandas mangles duplicates as ColName, ColName.1, ColName.2 — detect both:
-    # (a) literal duplicates remaining after strip, and (b) mangled .N suffixes.
-    _mangle_pat = re.compile(r"^(.+)\.\d+$")
-    col_set: set[str] = set()
-    seen_cols: list[str] = [str(c) for c in df.columns]
-    duplicates: list[str] = []
-    for col in seen_cols:
-        m = _mangle_pat.match(col)
-        base = m.group(1) if m else col
-        if base in col_set or col in col_set:
-            duplicates.append(col)
-        col_set.add(base)
-    if duplicates:
-        raise InvalidFileTypeError(
-            f"Duplicate column names detected: {', '.join(duplicates)}. "
-            "Please rename or remove duplicate columns before uploading."
-        )
-
-    if len(df) > max_rows:
-        raise RowLimitExceededError(
-            f"Dataset contains {len(df):,} rows, exceeding the maximum limit of {max_rows:,} rows."
-        )
+    # Inspect the original header before pandas renames duplicate columns.
+    names = header.iloc[0].astype(str).str.strip()
+    df.columns = [str(col).strip() for col in df.columns]
+    if names[names != ""].duplicated().any() or df.columns.has_duplicates:
+        raise InvalidFileTypeError("Duplicate column names detected. Please rename the duplicate columns.")
 
     return df
 
@@ -380,7 +388,7 @@ def detect_columns(df: pd.DataFrame) -> dict[str, Any]:
         allow_substring=True,
         # Block bare short synonyms like "total"/"value" from matching
         # quantity-flavoured columns (e.g. Total_Units, qty_count).
-        substring_blocklist=("unit_price", "price", "rep", "person", "tax", "units", "qty", "count"),
+        substring_blocklist=("unit_price", "price", "rep", "person", "tax", "unit", "qty", "quantity", "count", "volume", "items_sold"),
     )
     if revenue_col:
         used.add(revenue_col)
@@ -477,43 +485,38 @@ def _aggregate_frame(
     has_units: bool,
     total_revenue: float | None,
     sort_by_period: bool = False,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     grouped = work_df.groupby(group_col, dropna=False, sort=sort_by_period)
-    rows: list[dict[str, Any]] = []
-    for key, grp in grouped:
-        entry: dict[str, Any] = {
-            "name": str(key),
-            "row_count": int(len(grp)),
-        }
-        if has_revenue:
-            rev = float(grp["_rev"].sum())
-            entry["revenue"] = round(rev, 2)
-            entry["revenue_share_pct"] = (
-                round((rev / total_revenue) * 100.0, 2)
-                if total_revenue and total_revenue != 0
-                else 0.0
-            )
-        else:
-            entry["revenue"] = None
-            entry["revenue_share_pct"] = None
-
-        if has_units:
-            units_val = float(grp["_units"].sum())
-            entry["units"] = int(units_val) if units_val.is_integer() else round(units_val, 2)
-        else:
-            entry["units"] = None
-
-        rows.append(entry)
-
+    table = grouped.size().to_frame("row_count")
+    table["revenue"] = grouped["_rev"].sum() if has_revenue else None
+    table["units"] = grouped["_units"].sum() if has_units else None
     if not sort_by_period:
-        if has_revenue:
-            rows.sort(key=lambda r: (r["revenue"] or 0.0, r["row_count"]), reverse=True)
-        elif has_units:
-            rows.sort(key=lambda r: (r["units"] or 0.0, r["row_count"]), reverse=True)
-        else:
-            rows.sort(key=lambda r: r["row_count"], reverse=True)
-
-    return rows
+        metric = "revenue" if has_revenue else "units"
+        keys = [metric, "row_count"] if has_revenue or has_units else ["row_count"]
+        table = table.sort_values(keys, ascending=False, kind="stable")
+    if limit is not None and len(table) > limit:
+        top, rest = table.iloc[:limit].copy(), table.iloc[limit:]
+        label = "Other"
+        while label in top.index:
+            label += " (remaining)"
+        top.loc[label] = {
+            "row_count": int(rest["row_count"].sum()),
+            "revenue": rest["revenue"].sum() if has_revenue else None,
+            "units": rest["units"].sum() if has_units else None,
+        }
+        table = top
+    if has_revenue and total_revenue:
+        table["revenue_share_pct"] = table["revenue"] / total_revenue * 100
+    else:
+        table["revenue_share_pct"] = 0.0 if has_revenue else None
+    if table.isin([math.inf, -math.inf]).any().any():
+        raise InvalidFileTypeError("Grouped metrics exceed the supported numeric range.")
+    for column in ("revenue", "units", "revenue_share_pct"):
+        if pd.api.types.is_numeric_dtype(table[column]):
+            table[column] = table[column].map(lambda value: round(value, 2))
+    table.index.name = "name"
+    return table.reset_index().to_dict("records")
 
 
 def _serialize_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
@@ -526,6 +529,8 @@ def _serialize_records(frame: pd.DataFrame) -> list[dict[str, Any]]:
 def compute_aggregates(
     df: pd.DataFrame,
     detected: dict[str, Any] | None = None,
+    *,
+    group_limit: int = 50,
 ) -> dict[str, Any]:
     """Compute full-dataset totals, categorical group-bys, trends, top/bottom 5, and outliers."""
     if df.empty:
@@ -540,14 +545,15 @@ def compute_aggregates(
     cat_cols: list[str] = detected.get("categorical", [])
     roles: dict[str, str | None] = detected.get("roles", {})
 
-    work = df.copy()
+    work = pd.DataFrame(index=df.index)
     has_revenue = rev_col is not None
     has_units = units_col is not None
 
     if has_revenue:
-        rev_numeric = _to_numeric_series(work[rev_col])
-        work["_rev"] = rev_numeric.fillna(0.0)  # fillna(0) only for sums/sorting
-        total_revenue = round(float(work["_rev"].sum()), 2)
+        rev_numeric = _to_numeric_series(df[rev_col]).astype(float)
+        work["_rev"] = rev_numeric
+        revenue_sum = float(work["_rev"].sum())
+        total_revenue = round(revenue_sum, 2)
         # Use dropna so NaN rows don't drag the mean/median toward 0
         rev_valid = rev_numeric.dropna()
         avg_revenue = (
@@ -557,12 +563,13 @@ def compute_aggregates(
             round(float(rev_valid.median()), 2) if not rev_valid.empty else None
         )
     else:
+        revenue_sum = None
         total_revenue = None
         avg_revenue = None
         median_revenue = None
 
     if has_units:
-        work["_units"] = _to_numeric_series(work[units_col]).fillna(0.0)
+        work["_units"] = _to_numeric_series(df[units_col]).astype(float)
         units_sum = float(work["_units"].sum())
         total_units: int | float | None = (
             int(units_sum) if units_sum.is_integer() else round(units_sum, 2)
@@ -570,55 +577,19 @@ def compute_aggregates(
     else:
         total_units = None
 
-    # Group-by for every categorical column
-    # M1: skip high-cardinality columns (> 50 distinct values OR > 20% of rows)
-    # and cap remaining at top 50 entries, folding the rest into an "Other" bucket.
-    _GROUP_BY_CAP = 50
-    total_rows = len(df)
+    if any(value is not None and not math.isfinite(value) for value in (total_revenue, total_units, avg_revenue, median_revenue)):
+        raise InvalidFileTypeError("Combined sales metrics exceed the supported numeric range.")
+
+    # Retain named business dimensions even when they contain many distinct values.
     group_bys: dict[str, list[dict[str, Any]]] = {}
     for col in cat_cols:
-        col_series = work[col].fillna("Unknown").astype(str).str.strip()
-        col_series = col_series.replace("", "Unknown")
-        cardinality = col_series.nunique()
-        if cardinality > _GROUP_BY_CAP or (cardinality > 10 and total_rows > 0 and cardinality / total_rows > 0.20):
-            # Too many distinct values — skip this column to avoid blowing up memory/prompt
+        labels = df[col].astype("string").fillna("Unknown").str.strip().replace("", "Unknown")
+        cardinality = labels.nunique()
+        if col not in roles.values() and (cardinality > 50 or (cardinality > 10 and cardinality / len(df) > 0.20)):
             continue
-        work_grp = work.copy()
-        work_grp["_grp"] = col_series
-        all_entries = _aggregate_frame(
-            work_grp,
-            "_grp",
-            has_revenue=has_revenue,
-            has_units=has_units,
-            total_revenue=total_revenue,
-            sort_by_period=False,
+        group_bys[col] = _aggregate_frame(
+            work.assign(_grp=labels), "_grp", has_revenue, has_units, revenue_sum, limit=group_limit
         )
-        if len(all_entries) > _GROUP_BY_CAP:
-            top_entries = all_entries[:_GROUP_BY_CAP]
-            rest = all_entries[_GROUP_BY_CAP:]
-            other: dict[str, Any] = {
-                "name": "Other",
-                "row_count": sum(e["row_count"] for e in rest),
-            }
-            if has_revenue:
-                other_rev = round(sum((e["revenue"] or 0.0) for e in rest), 2)
-                other["revenue"] = other_rev
-                other["revenue_share_pct"] = (
-                    round((other_rev / total_revenue) * 100.0, 2)
-                    if total_revenue and total_revenue != 0
-                    else 0.0
-                )
-            else:
-                other["revenue"] = None
-                other["revenue_share_pct"] = None
-            if has_units:
-                other_units = sum((e["units"] or 0) for e in rest)
-                other["units"] = int(other_units) if isinstance(other_units, float) and other_units.is_integer() else other_units
-            else:
-                other["units"] = None
-            group_bys[col] = top_entries + [other]
-        else:
-            group_bys[col] = all_entries
 
     top_performers: dict[str, list[dict[str, Any]]] = {}
     for role, col in roles.items():
@@ -631,7 +602,7 @@ def compute_aggregates(
     weekly_trend: list[dict[str, Any]] = []
 
     if date_col:
-        parsed_dates = _parse_datetime_series(work[date_col])
+        parsed_dates = _parse_datetime_series(df[date_col])
         valid_mask = parsed_dates.notna()
         if valid_mask.any():
             dated = work.loc[valid_mask].copy()
@@ -647,16 +618,20 @@ def compute_aggregates(
                 "_month",
                 has_revenue=has_revenue,
                 has_units=has_units,
-                total_revenue=total_revenue,
+                total_revenue=revenue_sum,
                 sort_by_period=True,
             )
+            previous_month = None
             prev_rev: float | None = None
             for item in m_rows:
                 period = item.pop("name")
                 rev = item.get("revenue")
                 mom_pct: float | None = None
-                if rev is not None and prev_rev is not None and prev_rev != 0:
+                month = pd.Period(period, freq="M")
+                if previous_month == month - 1 and rev is not None and prev_rev:
                     mom_pct = round(((rev - prev_rev) / abs(prev_rev)) * 100.0, 2)
+                    if not math.isfinite(mom_pct):
+                        raise InvalidFileTypeError("Monthly change exceeds the supported numeric range.")
                 monthly_trend.append(
                     {
                         "period": period,
@@ -664,6 +639,7 @@ def compute_aggregates(
                         "revenue_mom_pct": mom_pct,
                     }
                 )
+                previous_month = month
                 prev_rev = rev
 
             dated["_week_period"] = dated["_dt"].dt.to_period("W-SUN")
@@ -675,7 +651,7 @@ def compute_aggregates(
                 "_week_start",
                 has_revenue=has_revenue,
                 has_units=has_units,
-                total_revenue=total_revenue,
+                total_revenue=revenue_sum,
                 sort_by_period=True,
             )
             for item in w_rows:
@@ -685,14 +661,12 @@ def compute_aggregates(
     # Top 5 and bottom 5 records by revenue (fallback to units if no revenue column)
     sort_col = "_rev" if has_revenue else ("_units" if has_units else None)
     if sort_col:
-        sorted_desc = work.sort_values(by=sort_col, ascending=False, kind="mergesort")
-        sorted_asc = work.sort_values(by=sort_col, ascending=True, kind="mergesort")
-        orig_cols = list(df.columns)
-        top_5_by_revenue = _serialize_records(sorted_desc[orig_cols].head(5))
-        bottom_5_by_revenue = _serialize_records(sorted_asc[orig_cols].head(5))
+        ranked = work[sort_col].dropna()
+        top_5_by_revenue = _serialize_records(df.loc[ranked.nlargest(5).index])
+        bottom_5_by_revenue = _serialize_records(df.loc[ranked.nsmallest(5).index])
     else:
-        top_5_by_revenue = _serialize_records(df.head(5))
-        bottom_5_by_revenue = _serialize_records(df.tail(5))
+        top_5_by_revenue = []
+        bottom_5_by_revenue = []
 
     # Outliers (IQR + negative values on primary numeric metric)
     outlier_metric_col = rev_col if has_revenue else units_col
@@ -700,34 +674,34 @@ def compute_aggregates(
     outlier_bounds: dict[str, float] | None = None
     outlier_records: list[dict[str, Any]] = []
 
-    if outlier_work_col and len(work) >= 4:
-        series = work[outlier_work_col].astype(float)
-        q1 = float(series.quantile(0.25))
-        q3 = float(series.quantile(0.75))
-        iqr = q3 - q1
-        lower = q1 - 1.5 * iqr
-        upper = q3 + 1.5 * iqr
-        outlier_bounds = {
-            "q1": round(q1, 2),
-            "q3": round(q3, 2),
-            "iqr": round(iqr, 2),
-            "lower": round(lower, 2),
-            "upper": round(upper, 2),
-        }
-        orig_cols = list(df.columns)
-        for idx, val in series.items():
-            reasons: list[str] = []
-            if val < 0:
+    outlier_count = 0
+    if outlier_work_col:
+        series = work[outlier_work_col].dropna()
+        negative = series < 0
+        flags = negative.copy()
+        below = above = pd.Series(False, index=series.index)
+        if len(series) >= 4:
+            q1, q3 = series.quantile([0.25, 0.75])
+            iqr = q3 - q1
+            lower, upper = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            bounds = {"q1": q1, "q3": q3, "iqr": iqr, "lower": lower, "upper": upper}
+            if not all(math.isfinite(value) for value in bounds.values()):
+                raise InvalidFileTypeError("Outlier bounds exceed the supported numeric range.")
+            outlier_bounds = {name: round(float(value), 2) for name, value in bounds.items()}
+            below, above = series < lower, series > upper
+            flags |= below | above
+        outlier_count = int(flags.sum())
+        for idx in series[flags].head(50).index:
+            rec = {str(c): _json_safe(df.at[idx, c]) for c in df.columns}
+            reasons = []
+            if negative.at[idx]:
                 reasons.append("Negative value")
-            if iqr > 0:
-                if val > upper:
-                    reasons.append("Above IQR upper bound")
-                elif val < lower:
-                    reasons.append("Below IQR lower bound")
-            if reasons:
-                rec = {str(c): _json_safe(df.loc[idx, c]) for c in orig_cols}
-                rec["_outlier_reason"] = "; ".join(reasons)
-                outlier_records.append(rec)
+            if below.at[idx]:
+                reasons.append("Below IQR lower bound")
+            if above.at[idx]:
+                reasons.append("Above IQR upper bound")
+            rec["_outlier_reason"] = "; ".join(reasons)
+            outlier_records.append(rec)
 
     return {
         "row_count": int(len(df)),
@@ -752,6 +726,7 @@ def compute_aggregates(
             "metric": outlier_metric_col,
             "method": "IQR (1.5x)",
             "bounds": outlier_bounds,
+            "count": outlier_count,
             "records": outlier_records,
         },
     }
@@ -761,9 +736,10 @@ def format_aggregates_for_prompt(aggregates: dict[str, Any], df: pd.DataFrame) -
     """Format full-dataset aggregates and a small sample preview into concise text for an LLM."""
     totals = aggregates.get("totals", {})
     detected = aggregates.get("detected_columns", {})
+    rank_metric = "Revenue" if detected.get("revenue") else "Units"
     lines = [
         f"Dataset Rows: {aggregates.get('row_count', 0)}",
-        f"Columns: {', '.join(aggregates.get('columns', []))}",
+        f"Columns: {', '.join(str(col)[:80] for col in df.columns[:30])}",
         f"Detected Revenue Column: {detected.get('revenue') or 'None'}",
         f"Detected Units Column: {detected.get('units') or 'None'}",
         f"Detected Date Column: {detected.get('date') or 'None'}",
@@ -786,29 +762,29 @@ def format_aggregates_for_prompt(aggregates: dict[str, Any], df: pd.DataFrame) -
             lines.append(" | ".join(parts))
 
     if aggregates.get("monthly_trend"):
-        lines.append("\nMonthly Trend:")
-        for m in aggregates["monthly_trend"]:
+        lines.append("\nMonthly Trend (latest 24 observed months):")
+        for m in aggregates["monthly_trend"][-24:]:
             mom = f", MoM={m['revenue_mom_pct']}%" if m.get("revenue_mom_pct") is not None else ""
             lines.append(
                 f"- {m['period']}: revenue={m.get('revenue')}, units={m.get('units')}, rows={m['row_count']}{mom}"
             )
 
     if aggregates.get("top_5_by_revenue"):
-        lines.append("\nTop 5 Records by Revenue:")
+        lines.append(f"\nTop 5 Records by {rank_metric}:")
         for rec in aggregates["top_5_by_revenue"]:
             lines.append(f"- {rec}")
 
     if aggregates.get("bottom_5_by_revenue"):
-        lines.append("\nBottom 5 Records by Revenue:")
+        lines.append(f"\nBottom 5 Records by {rank_metric}:")
         for rec in aggregates["bottom_5_by_revenue"]:
             lines.append(f"- {rec}")
 
     outliers = aggregates.get("outliers", {}).get("records", [])
-    lines.append(f"\nOutliers Detected ({len(outliers)}):")
+    lines.append(f"\nOutliers Detected ({aggregates.get('outliers', {}).get('count', len(outliers))}):")
     for out in outliers[:10]:
         lines.append(f"- {out}")
 
     lines.append("\nSample Rows (up to 15):")
-    lines.append(df.head(15).to_csv(index=False))
+    lines.append(df.iloc[:15, :30].to_csv(index=False)[:2500])
 
-    return "\n".join(lines)
+    return "\n".join(line[:2500] for line in lines)[:16000]

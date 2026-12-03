@@ -86,3 +86,73 @@ def test_no_secret_configured_is_unauthorized(monkeypatch):
     monkeypatch.setenv("EC2_INSTANCE_ID", "i-123")
     result = handler.handler(_event(), None)
     assert result["statusCode"] == 401
+
+
+def test_provider_error_returns_safe_message(monkeypatch):
+    monkeypatch.setenv("WAKE_SECRET", "test-secret")
+    monkeypatch.setenv("EC2_INSTANCE_ID", "i-123")
+    def fail():
+        raise RuntimeError("private provider message")
+    monkeypatch.setattr(handler, "_get_ec2_client", fail)
+    response = handler.handler(_event(), None)
+    assert response["statusCode"] == 500 and "private" not in response["body"]
+
+
+def test_boot_reuses_services_without_building(tmp_path):
+    import subprocess
+
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "docker-compose.yml").touch()
+    (project / ".env").touch()
+    docker = tmp_path / "docker"
+    docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+    docker.chmod(0o755)
+    script = Path(__file__).resolve().parents[3] / "scripts/start-on-boot.sh"
+    run = subprocess.run(["/bin/bash", str(script)], check=True, text=True, capture_output=True,
+                         env={"REPO_DIR": str(project), "PATH": str(tmp_path)})
+    assert run.stdout.splitlines() == ["compose", "up", "-d", "backend", "caddy"]
+
+
+def test_deploy_health_fallback_keeps_certificate_verification(tmp_path):
+    """Only whitelisted local programs and test doubles are on the child PATH."""
+    import shutil
+    import subprocess
+
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    source = Path(__file__).resolve().parents[3] / "scripts/deploy.sh"
+    script = scripts / source.name
+    shutil.copy(source, script)
+    (tmp_path / ".env").write_text("DOMAIN=example.test\n")
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    for name in ("dirname", "seq", "grep", "head", "cut", "tr"):
+        (commands / name).symlink_to(shutil.which(name))
+    for name in ("ssh", "scp", "sleep"):
+        stub = commands / name
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    curl = commands / "curl"
+    curl.write_text('#!/bin/sh\ncase " $* " in *--insecure*|*-fsSk*) exit 1;; *--resolve*) exit 0;; *) exit 1;; esac\n')
+    curl.chmod(0o755)
+    run = subprocess.run(["/bin/bash", str(script), "192.0.2.1"], capture_output=True, text=True,
+                         env={"PATH": str(commands), "HOME": str(tmp_path)})
+    assert run.returncode == 0, run.stderr
+
+
+def test_default_provisioning_skips_idle_scheduler():
+    import re
+    import subprocess
+
+    root = Path(__file__).resolve().parents[3]
+    variables = (root / "terraform/variables.tf").read_text()
+    block = variables.split('variable "idle_minutes" {', 1)[1]
+    minutes = re.search(r"default\s*=\s*(\d+)", block).group(1)
+    assert minutes == "0"
+    template = (root / "terraform/user_data.sh").read_text()
+    scheduler = template.split("# Manual stop by default.", 1)[1].split("\n", 1)[1]
+    rendered = scheduler.replace("${idle_minutes}", minutes)
+    result = subprocess.run(["/bin/bash", "-ex", "-c", rendered], env={"PATH": "/nonexistent"},
+                            capture_output=True, text=True)
+    assert result.returncode == 0 and "crontab" not in result.stderr

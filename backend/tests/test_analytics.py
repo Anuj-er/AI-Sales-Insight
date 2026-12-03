@@ -142,3 +142,94 @@ def test_total_units_column_not_mistaken_for_revenue():
     assert detected["revenue"] is None, (
         f"revenue should be None when only 'Total_Units' exists, got {detected['revenue']!r}"
     )
+
+
+@pytest.mark.parametrize("extension", ["csv", "xlsx"])
+def test_original_headers_and_row_limits(extension):
+    import io
+
+    def encode(frame):
+        if extension == "csv":
+            return frame.to_csv(index=False).encode()
+        output = io.BytesIO()
+        frame.to_excel(output, index=False)
+        return output.getvalue()
+
+    frame = pd.DataFrame([[1, 2], [3, 4]], columns=["Revenue", "Revenue.1"])
+    filename = "fixture." + extension
+    assert list(load_dataframe(encode(frame), filename, max_rows=2)) == list(frame)
+    with pytest.raises(RowLimitExceededError):
+        load_dataframe(encode(frame), filename, max_rows=1)
+    frame.columns = ["Qty", " Qty "]
+    with pytest.raises(InvalidFileTypeError, match="Duplicate"):
+        load_dataframe(encode(frame), filename)
+
+
+def test_xlsx_resource_limits(monkeypatch):
+    import io
+    from services import analytics
+
+    output = io.BytesIO()
+    pd.DataFrame({"Qty": [4]}).to_excel(output, index=False)
+    monkeypatch.setattr(analytics, "MAX_WORKSHEET_CELLS", 1)
+    with pytest.raises(FileTooLargeError, match="cell"):
+        load_dataframe(output.getvalue(), "orders.xlsx")
+    monkeypatch.setattr(analytics, "MAX_XLSX_EXPANDED_BYTES", 1)
+    with pytest.raises(FileTooLargeError, match="Expanded"):
+        load_dataframe(output.getvalue(), "orders.xlsx")
+
+
+def test_rankings_use_detected_metric_and_skip_missing_values():
+    from services.analytics import format_aggregates_for_prompt
+    from services.email_service import build_report_html
+
+    frame = pd.DataFrame({"Product": ["A", "B", "C"], "Total_Quantity": [None, -4, 10]})
+    report = compute_aggregates(frame)
+    assert report["totals"]["revenue"] is None
+    assert report["totals"]["units"] == 6
+    assert [r["Product"] for r in report["bottom_5_by_revenue"]] == ["B", "C"]
+    assert report["outliers"]["records"][0]["Product"] == "B"
+    assert "Records by Units" in format_aggregates_for_prompt(report, frame)
+    assert "Records by Units" in build_report_html(report)
+
+
+def test_full_dataset_rankings_and_prompt_include_late_sales():
+    from services.analytics import format_aggregates_for_prompt
+
+    frame = pd.DataFrame({"Product": [str(i) for i in range(51)], "Amount": [1] * 50 + [500]})
+    report = compute_aggregates(frame)
+    assert "Total Revenue: 550" in format_aggregates_for_prompt(report, frame)
+    assert report["top_performers"]["product"][0]["name"] == "50"
+    assert report["group_bys"]["Product"][-1]["name"] == "Other"
+    assert sum(row["revenue"] for row in report["group_bys"]["Product"]) == 550
+
+
+def test_timezone_offsets_and_calendar_month_gaps():
+    df = pd.DataFrame({"Date": ["2025-11-01T12:00:00-04:00", "2026-01-01T12:00:00-05:00",
+                                "2026-02-01T12:00:00-05:00"], "Amount": [100, 130, 65]})
+    assert [m["revenue_mom_pct"] for m in compute_aggregates(df)["monthly_trend"]] == [None, None, -50]
+
+
+def test_finite_metrics_and_bounded_outliers():
+    with pytest.raises(InvalidFileTypeError, match="finite"):
+        compute_aggregates(pd.DataFrame({"Revenue": [1, float("inf")]}))
+    report = compute_aggregates(pd.DataFrame({"Revenue": [-4] * 60}))
+    assert report["outliers"]["count"] == 60
+    assert len(report["outliers"]["records"]) == 50
+
+
+def test_csv_does_not_shift_rows_into_an_implicit_index():
+    with pytest.raises(InvalidFileTypeError, match="fields"):
+        load_dataframe(b"Amount,Qty\n1,20,2\n", "sales.csv")
+
+
+def test_group_shares_use_unrounded_amounts():
+    frame = pd.DataFrame({"Product": ["A", "A", "B"], "Amount": [0.004] * 3})
+    rows = compute_aggregates(frame)["group_bys"]["Product"]
+    assert [row["revenue_share_pct"] for row in rows] == [66.67, 33.33]
+
+
+def test_extreme_group_percentages_are_rejected_before_delivery():
+    df = pd.DataFrame({"Product": ["A", "A", "B", "B"], "Amount": [1e308, 1, -1e308, 4]})
+    with pytest.raises(InvalidFileTypeError, match="numeric range"):
+        compute_aggregates(df)
