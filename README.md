@@ -1,6 +1,14 @@
 # Sales Insight Automator
 
-A containerized sales analytics and reporting application with a Next.js upload dashboard, FastAPI processing backend, Groq narrative generation, Resend HTML email delivery, and a sandboxed local stdio MCP server.
+Upload a CSV or Excel sales file to see revenue trends, product rankings, and an executive summary. Review the results in your browser, download an HTML report, or receive a copy by email. [Open the sales dashboard](https://ai-sales-in.vercel.app)
+
+## Create a sales report
+
+1. Choose a CSV or XLSX file, or drag it onto the upload area. You can fill out the form while the backend starts.
+2. Enter the recipient’s email address. Once the backend is ready, select **Generate & send report**.
+3. Review the results and select **Download Report** to save a copy. If email delivery fails, the report stays available on the page.
+
+The dashboard, browser tab, and social link previews use the Sales Insight logo. When updating the branding, keep the [logo](frontend/public/logo.png) and [favicon](frontend/src/app/favicon.ico) in sync. The [page metadata](frontend/src/app/layout.tsx) defines the canonical homepage URL and the Open Graph and X/Twitter preview cards.
 
 **Stack:** Next.js 16 (React 19, TypeScript, Tailwind CSS v4) | FastAPI (Python 3.11, pandas, openpyxl, slowapi) | Groq (`openai/gpt-oss-20b`) | Resend HTTP API | FastMCP (`stdio`) | Docker Compose | Caddy | Terraform (AWS EC2)
 
