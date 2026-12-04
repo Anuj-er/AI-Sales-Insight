@@ -6,7 +6,7 @@ Upload a sales spreadsheet and get an executive brief, a breakdown of the number
 
 1. Download the [sample CSV](upload.csv) and choose it in the dashboard. You can also upload your own CSV or XLSX workbook.
 2. Enter a recipient email and select **Generate & send report** once the backend is ready. The first visit can take longer while the server starts.
-3. Review the revenue and unit totals, product and regional rankings, and monthly changes. The **Executive brief** explains the results. Select **Download Report** to keep a copy.
+3. Review the revenue and unit totals, product and regional rankings, and monthly changes. The **Executive brief** explains the results. Select **Download PDF** to save a paginated copy directly from your browser.
 
 Analytics use the full dataset. Groq receives computed metrics and a small row preview. If narrative generation fails, the tables are still available. If email delivery fails, the dashboard shows the reason and keeps the report available for download.
 

@@ -2,6 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { createBackendPoll, readUploadResponse, type BackendStatus } from "./backend-status";
+import { formatCurrency, formatNumber, type AnalyticsPayload, type GroupRow } from "./report-data";
 import { reportNarrative } from "./narrative";
 import type { ReactNode } from "react";
 import Image from "next/image";
@@ -17,52 +18,6 @@ import {
   UploadCloud,
 } from "lucide-react";
 
-interface GroupRow {
-  name: string;
-  row_count: number;
-  revenue: number | null;
-  revenue_share_pct: number | null;
-  units: number | null;
-}
-
-interface TrendRow {
-  period: string;
-  row_count: number;
-  revenue: number | null;
-  units: number | null;
-  revenue_mom_pct: number | null;
-}
-
-interface AnalyticsPayload {
-  row_count: number;
-  column_count: number;
-  columns: string[];
-  detected_columns: {
-    revenue: string | null;
-    units: string | null;
-    date: string | null;
-    roles: {
-      product?: string | null;
-      category?: string | null;
-      region?: string | null;
-      rep?: string | null;
-      status?: string | null;
-    };
-    categorical: string[];
-  };
-  totals: {
-    revenue: number | null;
-    units: number | null;
-    average_revenue: number | null;
-    median_revenue: number | null;
-    row_count: number;
-  };
-  date_range: { start: string; end: string } | null;
-  group_bys: Record<string, GroupRow[]>;
-  top_performers: Record<string, GroupRow[]>;
-  monthly_trend: TrendRow[];
-}
-
 interface UploadResponsePayload {
   message?: string;
   email_sent?: boolean;
@@ -72,22 +27,6 @@ interface UploadResponsePayload {
   analytics?: AnalyticsPayload;
   report_html?: string;
   detail?: unknown;
-}
-
-function formatCurrency(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "N/A";
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: Number.isInteger(value) ? 0 : 2,
-  }).format(value);
-}
-
-function formatNumber(value: number | null | undefined): string {
-  if (value === null || value === undefined || Number.isNaN(value)) return "N/A";
-  return new Intl.NumberFormat("en-US", {
-    maximumFractionDigits: Number.isInteger(value) ? 0 : 2,
-  }).format(value);
 }
 
 function extractErrorMessage(detail: unknown): string {
@@ -123,6 +62,8 @@ export default function Home() {
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<(UploadResponsePayload & { narrative: ReactNode }) | null>(null);
   const [backendStatus, setBackendStatus] = useState<BackendStatus>("checking");
+  const [downloading, setDownloading] = useState(false);
+  const [downloadError, setDownloadError] = useState("");
   const [healthCheckId, setHealthCheckId] = useState(0);
 
   const emailInputRef = useRef<HTMLInputElement>(null);
@@ -210,6 +151,7 @@ export default function Home() {
     setStatus("loading");
     setMessage("");
     setResult(null);
+    setDownloadError("");
 
     const formData = new FormData();
     formData.append("file", file, file.name);
@@ -252,18 +194,19 @@ export default function Home() {
     }
   };
 
-  const handleDownloadReport = () => {
-    if (!result) return;
-    const content = result.report_html || result.summary || JSON.stringify(result.analytics, null, 2);
-    const blob = new Blob([content], { type: result.report_html ? "text/html;charset=utf-8" : "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = result.report_html ? "sales-insight-report.html" : "sales-insight-report.txt";
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    URL.revokeObjectURL(url);
+  const handleDownloadReport = async () => {
+    if (!result?.analytics || downloading) return;
+    setDownloading(true);
+    setDownloadError("");
+    try {
+      const { createReportPdf, narrativeBlocks } = await import("./report-pdf");
+      const blocks = narrativeBlocks(result.report_html, result.summary || result.llm_note);
+      createReportPdf(result.analytics, blocks).save("sales-insight-report.pdf");
+    } catch {
+      setDownloadError("The PDF could not be created. Please try the download again.");
+    } finally {
+      setDownloading(false);
+    }
   };
 
   const analytics = result?.analytics;
@@ -480,13 +423,16 @@ export default function Home() {
             </div>
             <button
               type="button"
+              disabled={downloading}
               onClick={handleDownloadReport}
-              className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
+              className="min-h-11 inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-emerald-800 hover:bg-emerald-900 disabled:opacity-70 text-white text-sm font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600"
             >
               <Download className="w-4 h-4" aria-hidden="true" />
-              Download Report
+              {downloading ? "Preparing PDF…" : "Download PDF"}
             </button>
           </div>
+
+          {downloadError && <p role="alert" className="text-sm text-red-800">{downloadError}</p>}
 
           {/* Totals KPI Grid */}
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

@@ -59,111 +59,45 @@ def _fmt_number(value: Any) -> str:
         return html.escape(str(value))
 
 
+_HEADING_STYLE = "margin:26px 0 10px;font:normal 22px Georgia,serif;color:#173f36;"
+
+
+def _report_table(title: str, headers: list[str], rows: list[list[str]], *, numeric: bool) -> str:
+    """Cell values arrive escaped or number-formatted. Escape the user-defined headings here."""
+    def cell(tag: str, value: str, index: int) -> str:
+        alignment = "right" if numeric and index else "left"
+        shade = "background-color:#edf3ee;color:#33584b;" if tag == "th" else "color:#263f38;"
+        scope = ' scope="col"' if tag == "th" else ""
+        return (f'<{tag}{scope} align="{alignment}" style="{shade}text-align:{alignment};'
+                f'padding:8px 6px;border-bottom:1px solid #dce5dd;vertical-align:top;'
+                f'overflow-wrap:anywhere;font-size:12px;">{value}</{tag}>')
+
+    headings = "".join(cell("th", html.escape(h), i) for i, h in enumerate(headers))
+    body = "".join("<tr>" + "".join(cell("td", value, i) for i, value in enumerate(row))
+                   + "</tr>" for row in rows)
+    return (f'<h2 style="{_HEADING_STYLE}">{html.escape(title)}</h2>'
+            f'<table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;'
+            f'table-layout:fixed;"><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table>')
+
+
 def _render_group_table(title: str, rows: list[dict[str, Any]]) -> str:
-    if not rows:
-        return ""
-    body_rows = []
-    for idx, item in enumerate(rows[:5]):
-        bg = "#f8fafc" if idx % 2 == 1 else "#ffffff"
-        name = html.escape(str(item.get("name", "Unknown")))
-        rev = _fmt_currency(item.get("revenue"))
-        share = (
-            f"{item['revenue_share_pct']:.1f}%"
-            if item.get("revenue_share_pct") is not None
-            else "N/A"
-        )
-        units = _fmt_number(item.get("units"))
-        count = _fmt_number(item.get("row_count"))
-        body_rows.append(
-            f'<tr style="background:{bg};">'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#0f172a;font-weight:600;">{name}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#334155;text-align:right;">{rev}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#475569;text-align:right;">{share}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#334155;text-align:right;">{units}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#475569;text-align:right;">{count}</td>'
-            f"</tr>"
-        )
-
-    return f"""
-    <h2 style="color:#0f172a;font-size:16px;font-weight:700;margin:26px 0 10px;border-left:3px solid #3b82f6;padding-left:10px;">{html.escape(title)}</h2>
-    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:16px;">
-      <thead>
-        <tr style="background:#f1f5f9;">
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:left;">Segment</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Revenue</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Share</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Units</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Orders</th>
-        </tr>
-      </thead>
-      <tbody>{"".join(body_rows)}</tbody>
-    </table>
-    """
+    data = [[html.escape(str(r.get("name", "Unknown"))), _fmt_currency(r.get("revenue")),
+             f"{r['revenue_share_pct']:.1f}%" if r.get("revenue_share_pct") is not None else "N/A",
+             _fmt_number(r.get("units")), _fmt_number(r.get("row_count"))] for r in rows[:5]]
+    return _report_table(title, ["Segment", "Revenue", "Share", "Units", "Orders"], data, numeric=True) if data else ""
 
 
-def _render_trend_table(monthly_trend: list[dict[str, Any]]) -> str:
-    if not monthly_trend:
-        return ""
-    body_rows = []
-    for idx, item in enumerate(monthly_trend):
-        bg = "#f8fafc" if idx % 2 == 1 else "#ffffff"
-        period = html.escape(str(item.get("period", "")))
-        rev = _fmt_currency(item.get("revenue"))
-        mom = item.get("revenue_mom_pct")
-        mom_str = f"{mom:+.1f}%" if mom is not None else "—"
-        units = _fmt_number(item.get("units"))
-        count = _fmt_number(item.get("row_count"))
-        body_rows.append(
-            f'<tr style="background:{bg};">'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#0f172a;font-weight:600;">{period}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#334155;text-align:right;">{rev}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#475569;text-align:right;">{mom_str}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#334155;text-align:right;">{units}</td>'
-            f'<td style="padding:9px 12px;border:1px solid #e2e8f0;font-size:13px;color:#475569;text-align:right;">{count}</td>'
-            f"</tr>"
-        )
-
-    return f"""
-    <h2 style="color:#0f172a;font-size:16px;font-weight:700;margin:26px 0 10px;border-left:3px solid #3b82f6;padding-left:10px;">Monthly Sales Trend</h2>
-    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:16px;">
-      <thead>
-        <tr style="background:#f1f5f9;">
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:left;">Period</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Revenue</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">MoM</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Units</th>
-          <th style="padding:9px 12px;border:1px solid #e2e8f0;font-size:12px;color:#0f172a;text-align:right;">Orders</th>
-        </tr>
-      </thead>
-      <tbody>{"".join(body_rows)}</tbody>
-    </table>
-    """
+def _render_trend_table(rows: list[dict[str, Any]]) -> str:
+    data = [[html.escape(str(r.get("period", ""))), _fmt_currency(r.get("revenue")),
+             f"{r['revenue_mom_pct']:+.1f}%" if r.get("revenue_mom_pct") is not None else "—",
+             _fmt_number(r.get("units")), _fmt_number(r.get("row_count"))] for r in rows]
+    return _report_table("Monthly Sales Trend", ["Period", "Revenue", "MoM", "Units", "Orders"], data, numeric=True)
 
 
 def _render_records_table(title: str, records: list[dict[str, Any]], columns: list[str]) -> str:
-    if not records or not columns:
-        return ""
-    display_cols = columns[:6]
-    headers = "".join(
-        f'<th style="padding:8px 10px;border:1px solid #e2e8f0;font-size:11px;color:#0f172a;text-align:left;">{html.escape(c)}</th>'
-        for c in display_cols
-    )
-    rows_html = []
-    for idx, rec in enumerate(records[:5]):
-        bg = "#f8fafc" if idx % 2 == 1 else "#ffffff"
-        cells = "".join(
-            f'<td style="padding:8px 10px;border:1px solid #e2e8f0;font-size:12px;color:#334155;">{html.escape(str(rec.get(c, "")))}</td>'
-            for c in display_cols
-        )
-        rows_html.append(f'<tr style="background:{bg};">{cells}</tr>')
-
-    return f"""
-    <h2 style="color:#0f172a;font-size:16px;font-weight:700;margin:26px 0 10px;border-left:3px solid #3b82f6;padding-left:10px;">{html.escape(title)}</h2>
-    <table width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;margin-bottom:16px;">
-      <thead><tr style="background:#f1f5f9;">{headers}</tr></thead>
-      <tbody>{"".join(rows_html)}</tbody>
-    </table>
-    """
+    headers = columns[:6]
+    data = [[html.escape(str(record.get(c, ""))) for c in headers] for record in records[:5]]
+    return _report_table(title, headers, data, numeric=False) if data and headers else ""
 
 
 def build_report_html(
@@ -177,33 +111,25 @@ def build_report_html(
     totals_section = ""
     tables_section = ""
 
+    period = ""
     if aggregates:
         totals = aggregates.get("totals", {})
         date_range = aggregates.get("date_range")
-        date_str = f"{date_range['start']} to {date_range['end']}" if date_range else "N/A"
+        if date_range:
+            period = html.escape(f"{date_range['start']} to {date_range['end']}")
         totals_section = f"""
-        <table width="100%" cellpadding="0" cellspacing="8" style="margin:0 0 20px;border-collapse:separate;">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#edf3ee;">
+          <tr><td colspan="3" style="padding:18px 16px 10px;color:#345749;font-size:13px;">
+            Total Revenue<br><strong style="font:normal 32px Georgia,serif;color:#133e32;">{_fmt_currency(totals.get('revenue'))}</strong>
+          </td></tr>
           <tr>
-            <td width="25%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;">
-              <div style="font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;">Total Revenue</div>
-              <div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{_fmt_currency(totals.get('revenue'))}</div>
-            </td>
-            <td width="25%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;">
-              <div style="font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;">Total Units</div>
-              <div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{_fmt_number(totals.get('units'))}</div>
-            </td>
-            <td width="25%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;">
-              <div style="font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;">Records</div>
-              <div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{_fmt_number(totals.get('row_count'))}</div>
-            </td>
-            <td width="25%" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:12px 14px;">
-              <div style="font-size:11px;color:#64748b;text-transform:uppercase;letter-spacing:0.5px;">Avg Revenue</div>
-              <div style="font-size:18px;font-weight:700;color:#0f172a;margin-top:4px;">{_fmt_currency(totals.get('average_revenue'))}</div>
-            </td>
-          </tr>
-        </table>
-        <p style="margin:0 0 20px;font-size:12px;color:#64748b;">Date coverage: <strong>{html.escape(date_str)}</strong></p>
         """
+        for label, value in [("Total Units", _fmt_number(totals.get("units"))),
+                             ("Records", _fmt_number(totals.get("row_count"))),
+                             ("Avg Revenue", _fmt_currency(totals.get("average_revenue")))]:
+            totals_section += (f'<td width="33%" style="padding:10px 12px 16px;color:#345749;font-size:12px;">'
+                               f'{label}<br><strong style="font-size:16px;color:#173f36;">{value}</strong></td>')
+        totals_section += "</tr></table>"
 
         table_blocks: list[str] = []
         if aggregates.get("monthly_trend"):
@@ -249,8 +175,8 @@ def build_report_html(
         narrative.close()
         html_body = "".join(narrative.parts)
         narrative_section = f"""
-        <h2 style="color:#0f172a;font-size:16px;font-weight:700;margin:0 0 12px;border-left:3px solid #10b981;padding-left:10px;">Executive AI Narrative</h2>
-        <div class="email-body" style="font-size:14px;line-height:1.7;color:#334155;margin-bottom:24px;">{html_body}</div>
+        <h2 style="{_HEADING_STYLE}">Executive brief</h2>
+        <div class="email-body" style="font-size:14px;line-height:1.7;color:#30443b;margin-bottom:24px;">{html_body}</div>
         """
     else:
         note_text = html.escape(
@@ -258,7 +184,7 @@ def build_report_html(
             or "The AI narrative could not be generated for this run. Full computed metrics and breakdown tables are included below."
         )
         narrative_section = f"""
-        <div style="margin:0 0 22px;padding:14px 16px;background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;border-radius:8px;font-size:13px;color:#92400e;">
+        <div style="margin:18px 0 22px;padding:14px 16px;background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;border-radius:8px;font-size:13px;color:#92400e;">
           <strong>Note:</strong> {note_text}
         </div>
         """
@@ -268,50 +194,41 @@ def build_report_html(
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-  <title>Sales Insight Report</title>
+  <title>Your sales brief</title>
+  <style>
+    .email-body h1,.email-body h2,.email-body h3,.email-body h4 {{font:600 16px/1.4 Arial,sans-serif;color:#173f36;margin:18px 0 6px;}}
+    .email-body p,.email-body ul,.email-body ol {{margin:0 0 10px;}}
+    .email-body table {{width:100%;border-collapse:collapse;}}
+    .email-body th,.email-body td {{text-align:left;border-bottom:1px solid #dce5dd;padding:6px;overflow-wrap:anywhere;}}
+    @media(max-width:540px) {{
+      .sheet-pad {{padding-left:16px!important;padding-right:16px!important;}}
+      .outer-pad {{padding:8px 0!important;}}
+    }}
+  </style>
 </head>
-<body style="margin:0;padding:0;background-color:#f1f5f9;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif;">
-  <table width="100%" cellpadding="0" cellspacing="0" style="background-color:#f1f5f9;padding:32px 16px;">
-    <tr>
-      <td align="center">
-        <table width="100%" style="max-width:720px;background:#ffffff;border-radius:16px;overflow:hidden;box-shadow:0 4px 24px rgba(0,0,0,0.07);">
-          <tr>
-            <td style="background:linear-gradient(135deg,#0f172a 0%,#1e3a5f 100%);padding:36px 40px 32px;text-align:center;">
-              <p style="margin:0 0 10px;font-size:11px;font-weight:600;letter-spacing:3px;text-transform:uppercase;color:#94a3b8;">Automated Executive Report</p>
-              <h1 style="margin:0;font-size:24px;font-weight:700;color:#ffffff;letter-spacing:-0.5px;">Sales Insight Automator</h1>
-              <p style="margin:10px 0 0;font-size:12px;color:#94a3b8;">Generated on {html.escape(generated_at)}</p>
-            </td>
-          </tr>
-          <tr>
-            <td style="height:4px;background:linear-gradient(90deg,#3b82f6,#06b6d4,#10b981);"></td>
-          </tr>
-          <tr>
-            <td style="padding:32px 40px;">
-              <style>
-                .email-body h1,.email-body h2,.email-body h3{{color:#0f172a;font-weight:700;margin:20px 0 10px;line-height:1.3;}}
-                .email-body h1{{font-size:20px;}}
-                .email-body h2{{font-size:16px;}}
-                .email-body h3{{font-size:14px;color:#475569;}}
-                .email-body p{{margin:0 0 12px;}}
-                .email-body ul,.email-body ol{{margin:0 0 12px;padding-left:22px;}}
-                .email-body li{{margin-bottom:5px;}}
-                .email-body strong{{color:#0f172a;font-weight:600;}}
-              </style>
-              {totals_section}
-              {narrative_section}
-              {tables_section}
-            </td>
-          </tr>
-          <tr>
-            <td style="background:#f8fafc;border-top:1px solid #e2e8f0;padding:20px 40px;text-align:center;">
-              <p style="margin:0 0 4px;font-size:12px;color:#94a3b8;">This report was generated automatically by</p>
-              <p style="margin:0 0 8px;font-size:13px;font-weight:600;color:#475569;">Sales Insight Automator</p>
-            </td>
-          </tr>
-        </table>
-      </td>
-    </tr>
-  </table>
+<body style="margin:0;background:#f3f2eb;color:#263f38;font:15px/1.55 Arial,Helvetica,sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#f3f2eb"><tr>
+    <td align="center" class="outer-pad" style="padding:24px 8px;">
+      <table role="presentation" width="100%" cellpadding="0" cellspacing="0" bgcolor="#ffffff" style="max-width:680px;text-align:left;">
+        <tr><td class="sheet-pad" bgcolor="#153e34" style="padding:28px 32px;color:#ffffff;border-top:4px solid #c2a46f;">
+          <p style="margin:0 0 10px;font-size:12px;letter-spacing:1px;color:#d9e8da;">Sales Insight Automator</p>
+          <h1 style="margin:0;font:normal 36px/1.15 Georgia,serif;color:#ffffff;">Your sales brief</h1>
+          {f'<p style="margin:10px 0 0;color:#dfebe1;font-size:14px;">{period}</p>' if period else ''}
+        </td></tr>
+        <tr><td class="sheet-pad" style="padding:24px 32px 28px;">
+          <p style="margin:0 0 6px;">Hi there,</p>
+          <p style="margin:0 0 20px;">Thanks for sharing your sales figures. Here’s your report, ready to read over coffee or bring to your next team meeting.</p>
+          {totals_section}
+          {narrative_section}
+          {tables_section}
+        </td></tr>
+        <tr><td class="sheet-pad" bgcolor="#faf7ef" style="padding:18px 32px;border-top:1px solid #e5decf;">
+          <p style="margin:0;color:#344e41;">Wishing you and your team a good week,</p>
+          <p style="margin:3px 0 12px;font:italic 19px Georgia,serif;color:#173f36;">Sales Insight Automator</p>
+          <p style="margin:0;color:#56655e;font-size:12px;">Prepared {html.escape(generated_at)}</p>
+        </td></tr>
+      </table>
+    </td></tr></table>
 </body>
 </html>"""
 
@@ -374,7 +291,7 @@ def send_summary_email(
                 json={
                     "from": f"Sales Insight Automator <{sender_email}>",
                     "to": [to_email],
-                    "subject": "Sales Insight Automator - Executive Sales Report",
+                    "subject": "Your sales brief is ready",
                     "html": styled_html,
                 },
                 timeout=10,
